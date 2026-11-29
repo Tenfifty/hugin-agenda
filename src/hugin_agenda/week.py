@@ -11,12 +11,15 @@ dates have all passed are collected under an overdue heading at the top. A
 date range is a window rather than a task waiting to be done, so it counts as
 a routine, like everything else from the overlays and the base template:
 routines that fire every day are summarised on one line, the rest are shown in
-a table with one column per day.
+a table with one column per day. The exception is an `every_n_days_from` rule
+with more than a week between the days: it fires at most once in the overview
+and not every week, so it is listed on its day, where it is not missed among
+the daily routines.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Iterable
 
@@ -67,6 +70,7 @@ class DayPlan:
     events: list[Any]  # agenda.CalendarEvent: title, start, end, all_day
     dated: list[str]
     routines: list[str]
+    recurring: list[str] = field(default_factory=list)  # rarer than weekly
 
 
 def item_text(line: str) -> str:
@@ -85,6 +89,12 @@ def item_text(line: str) -> str:
 
 def template_routines(template_lines: Iterable[str]) -> list[str]:
     return [line for line in template_lines if _CHECKBOX_RE.match(line)]
+
+
+def is_rarer_than_weekly(addition: Addition) -> bool:
+    """An `every_n_days_from` rule with more than seven days between the days."""
+    rule = addition.rule.raw.get("every_n_days_from")
+    return bool(rule) and int(rule[1]) > WEEK_DAYS
 
 
 def last_date(addition: Addition) -> date:
@@ -121,13 +131,18 @@ def plan_week(
         ]
         rems = active_removals(removals, day, override, suppress_named)
         dated = apply_removals([a.text for a in fired if is_dated(a)], rems)
-        routines = apply_removals(base + [a.text for a in fired if not is_dated(a)], rems)
+        rules = [a for a in fired if not is_dated(a)]
+        recurring = apply_removals([a.text for a in rules if is_rarer_than_weekly(a)], rems)
+        routines = apply_removals(
+            base + [a.text for a in rules if not is_rarer_than_weekly(a)], rems
+        )
         plans.append(
             DayPlan(
                 day=day,
                 events=events_by_day.get(day, []),
                 dated=[item_text(line) for line in dated],
                 routines=list(dict.fromkeys(item_text(line) for line in routines)),
+                recurring=[item_text(line) for line in recurring],
             )
         )
     return plans
@@ -215,7 +230,8 @@ def render_week(
                 line += f" ⚠️ {labels['clash']}"
             out.append(line)
         out += [f"- 📌 {text}" for text in plan.dated]
-        if not events and not plan.dated:
+        out += [f"- 🔁 {text}" for text in plan.recurring]
+        if not events and not plan.dated and not plan.recurring:
             out.append("- –")
         out.append("")
 
