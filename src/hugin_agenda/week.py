@@ -20,10 +20,16 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any, Iterable
 
-from .overlays import Addition, Removal, active_additions, active_removals, apply_removals
+from .overlays import (
+    Addition,
+    Removal,
+    active_additions,
+    active_removals,
+    apply_removals,
+    is_dated,
+)
 
 WEEK_DAYS = 7
-DATED_RULE_KEYS = {"dates"}
 
 LABELS: dict[str, dict[str, Any]] = {
     "en": {
@@ -79,11 +85,6 @@ def item_text(line: str) -> str:
 
 def template_routines(template_lines: Iterable[str]) -> list[str]:
     return [line for line in template_lines if _CHECKBOX_RE.match(line)]
-
-
-def is_dated(addition: Addition) -> bool:
-    keys = set(addition.rule.raw)
-    return addition.section is None and bool(keys) and keys <= DATED_RULE_KEYS
 
 
 def last_date(addition: Addition) -> date:

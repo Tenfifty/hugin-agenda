@@ -30,15 +30,28 @@ live in later sections; this is the mental model.
    `Ctrl+Shift+Enter` (bound to `scripts/toggle_todo_sync_gtd.js`) toggles
    the box and syncs the state back into `gtd.md`, so tasks completed in
    the journal disappear from next week's planning surface.
-4. Anything left unchecked at end of day stays in `gtd.md`, ready for
-   tomorrow's agenda or weekly review.
+4. What is left unchecked at the end of the day depends on where the line
+   came from. A line you wrote or scheduled straight into the agenda rolls to
+   the next day's agenda, marked with the day it was first left undone:
+   `(27/11)`. A dated line from `gtd.md` comes back from there every day until
+   it is ticked. A calendar event or a routine does not come back.
 
 **Continuously**
 1. During the day, add new tasks and ideas to the capture sections in `gtd.md`. See below.
-2. Add date-specific tasks (for example reminders or other things not fitting a calendar booking) or recurring tasks to
-   `## Additions` with a rule (see [Overlays](#overlays-per-day-additions-and-removals)).
+2. Put a date on any task line in `gtd.md`, in any section, to have it show
+   up from that day: ``- [ ] Call the plumber `2026-12-03` ``. Recurring tasks
+   go in `## Additions` with a rule (see [Overlays](#overlays-per-day-additions-and-removals)).
+3. With the [scheduling macros](#scheduling-macros), a hotkey on a line sets
+   the date from a menu of the coming days or moves the line into the agenda.
 
-**Weekly** (Sunday or Monday):
+**Weekly** (Sunday or Monday), with dates:
+
+1. Open the week overview (`hugin-agenda --week`, or the `show_week` macro).
+2. Walk the inbox and the backlog sections in `gtd.md` and give what should
+   happen a certain day its date.
+
+**Weekly, with day lists.** The older way still works as long as `gtd.md` has
+a `## Week` section; delete the section to stop using it.
 
 1. Open `gtd.md`.
 2. Clear out last week's `### Monday`…`### Sunday` blocks under `## Week`.
@@ -184,10 +197,16 @@ hugin-agenda-sync-gtd-checkbox --line "- [x] Follow up on agenda draft"
 ```
 
 The command reads `agenda.gtd_path`, finds the single matching checkbox line
-outside the date-rule overlay sections (`## Additions` / `## Removals`, or
-Swedish equivalents), and updates only its checkbox marker. Matching ignores
-leading whitespace and the previous checkbox state, so journal subitems can
-sync back to indented GTD subitems.
+and updates only its checkbox marker. Matching ignores leading whitespace, the
+previous checkbox state, a date token and the `(27/11)` an overdue line
+carries, so journal subitems can sync back to indented GTD subitems and a
+dated line is found without its date. In the date-rule overlay sections
+(`## Additions` / `## Removals`, or Swedish equivalents) only dated one-offs
+are matched, never a recurring rule, and a line elsewhere wins over them.
+
+A box ticked with the mouse is not synced at once. `hugin-agenda` catches up
+when it builds the next agenda: a dated `gtd.md` line that the journal has
+ticked, on or after its date, is ticked in `gtd.md` and left out.
 
 For Obsidian, `scripts/toggle_todo_sync_gtd.js` can be used as a QuickAdd user
 script. Bind that QuickAdd choice to `Ctrl+Shift+Enter` in place of
@@ -358,6 +377,28 @@ Setup:
 `hugin-agenda` must be on the PATH of the process that launched Obsidian.
 If Obsidian was started from a desktop launcher and can't find it, hardcode
 the absolute path at the top of the script (`const HUGIN = "..."`).
+
+### Scheduling macros
+
+Three more QuickAdd user scripts work on the list item under the cursor,
+together with everything indented under it:
+
+| Script | What it does |
+|---|---|
+| `scripts/move_to_soon.js` | Moves the item to the top of `## Soon` in `gtd.md`. For taking a suggestion out of the inbox. |
+| `scripts/schedule_line.js` | In `gtd.md`: a menu with the latest agenda and the seven days after it. The agenda moves the item into the journal; a day puts that date on the line, and a line in the inbox also moves to the top of Soon. In the journal: the item goes back to the top of Soon, with or without a date. |
+| `scripts/show_week.js` | Writes `hugin-agenda --week` to `_hugin/veckan.md` and opens it. |
+
+The menu filters as you type, so `th` and Enter picks Thursday. "Other date"
+takes `2026-12-24`, `24/12`, `+10d`, `+3w`, `+2m` or the start of a weekday
+name. The date is worked out when the key is pressed.
+
+`move_to_soon.js` and `schedule_line.js` use only the Obsidian API and run on
+mobile too. Both load `scripts/gtd_lines.js` from the vault, so put that file
+next to them. File paths and heading names are constants at its top
+(`gtd.md`, `journal/journal.md`, `Soon`, `Inbox` / `Inkorg`).
+
+Tested with `node tests/macros_harness.js` against a fake editor and vault.
 
 ### Rule syntax
 

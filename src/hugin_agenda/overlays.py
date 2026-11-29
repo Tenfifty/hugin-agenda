@@ -61,6 +61,7 @@ class Addition:
     rule: Rule
     section: str | None = None
     checked: bool = False
+    line_number: int | None = None  # 1-based line in gtd.md, for ticking it there
 
 
 @dataclass
@@ -240,6 +241,8 @@ def _resolve_day(value: int, month_days: int) -> int:
 # --------------------------------------------------------------------------- #
 
 _ADDITION_WITH_RULE_RE = re.compile(r"^(\s*-\s+\[[ xX]\]\s+.*?)\s+`([^`]+)`\s*$")
+# A bare date may stand anywhere on a line: `- [ ] text `2026-10-15` [[link]]`.
+_DATE_TOKEN_RE = re.compile(r"\s*`(\d{4}-\d{2}-\d{2})`")
 _ADDITION_PLAIN_RE = re.compile(r"^\s*-\s+\[[ xX]\]\s+(.+?)\s*$")
 _REMOVAL_WITH_RULE_RE = re.compile(r"^\s*-\s+(.*?)\s*`([^`]+)`\s*$")
 _REMOVAL_PLAIN_RE = re.compile(r"^\s*-\s+(.+?)\s*$")
@@ -277,6 +280,7 @@ def parse_overlays_with_warnings(
         kind="addition",
         warnings=warnings,
     )
+    additions += _dated_lines_elsewhere(lines, {additions_heading, removals_heading})
     removals = _parse_section(
         lines,
         removals_heading,
@@ -386,6 +390,9 @@ def _parse_with_inline_rule(
     if kind == "addition":
         match = _ADDITION_WITH_RULE_RE.match(line)
         if not match:
+            dated = _dated_line(line, line_number)
+            if dated is not None:
+                return dated
             if _CHECKBOX_ITEM_RE.match(line):
                 _warn(
                     warnings,
@@ -404,6 +411,7 @@ def _parse_with_inline_rule(
             text=match.group(1).rstrip(),
             rule=rule,
             checked=bool(_CHECKED_ITEM_RE.match(line)),
+            line_number=line_number,
         )
     match = _REMOVAL_WITH_RULE_RE.match(line)
     if not match:
@@ -472,6 +480,62 @@ def _parse_in_section(
         _warn(warnings, line_number, heading, "removal pattern is empty", line)
         return None
     return Removal(pattern=pattern, rule=rule, section=section)
+
+
+def _dated_line(line: str, line_number: int) -> Addition | None:
+    """A checkbox line carrying a bare `YYYY-MM-DD` token, at any indent."""
+    if not _CHECKBOX_ITEM_RE.match(line):
+        return None
+    tokens = _DATE_TOKEN_RE.findall(line)
+    if not tokens:
+        return None
+    try:
+        dates = [date.fromisoformat(token) for token in tokens]
+    except ValueError:
+        return None
+    body = _CHECKBOX_ITEM_RE.sub("", _DATE_TOKEN_RE.sub("", line)).strip()
+    if not body:
+        return None
+    return Addition(
+        text=f"- [ ] {body}",
+        rule=Rule({"dates": dates}),
+        checked=bool(_CHECKED_ITEM_RE.match(line)),
+        line_number=line_number,
+    )
+
+
+def _dated_lines_elsewhere(lines: list[str], overlay_headings: set[str]) -> list[Addition]:
+    """Dated checkbox lines outside the overlay sections: a date works on any line."""
+    out: list[Addition] = []
+    in_overlay = False
+    for line_number, line in enumerate(lines, start=1):
+        h2 = re.match(r"^##\s+(.+?)\s*$", line)
+        if h2:
+            in_overlay = h2.group(1) in overlay_headings
+            continue
+        if in_overlay:
+            continue
+        item = _dated_line(line, line_number)
+        if item is not None:
+            out.append(item)
+    return out
+
+
+def is_dated(addition: Addition) -> bool:
+    """A one-off with bare dates, as opposed to a routine driven by a rule."""
+    return addition.section is None and set(addition.rule.raw) == {"dates"}
+
+
+def due_date(addition: Addition, target: date) -> date | None:
+    """The date a dated addition became due, if it is due on `target`.
+
+    A dated line shows from its date and stays until it is ticked, so it is
+    due on every day from then on. With several dates, the latest one reached.
+    """
+    if not is_dated(addition) or addition.checked:
+        return None
+    reached = [d for d in (_as_date(v) for v in _as_list(addition.rule.raw["dates"])) if d <= target]
+    return max(reached) if reached else None
 
 
 def _removal_pattern(raw: str) -> str:

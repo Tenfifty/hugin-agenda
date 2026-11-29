@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import AgendaConfig, load_config
+from .journal import ISO_DATE_TOKEN_RE, normalize
 
 
 CHECKBOX_RE = re.compile(r"^([ \t]*-\s+\[)([ xX])(\]\s+)(.*\S)\s*$")
@@ -62,18 +63,54 @@ def excluded_section_headings(cfg: AgendaConfig) -> set[str]:
 def _candidate_indexes(
     lines: list[str], target_text: str, excluded_h2s: set[str]
 ) -> list[int]:
-    indexes: list[int] = []
+    """Lines whose text matches, compared without date token and origin date.
+
+    The journal copy of a dated line has no date token and may carry the day
+    it became due, `(30/9)`. In the overlay sections only dated one-offs
+    count, and only when no line elsewhere matches: a routine there is a
+    rule, not a task to tick.
+    """
+    wanted = normalize(target_text)
+    plain: list[int] = []
+    dated_overlay: list[int] = []
     in_excluded_section = False
     for idx, line in enumerate(lines):
         if match := H2_RE.match(line):
             heading = match.group(1).strip()
             in_excluded_section = heading in excluded_h2s
             continue
-        if in_excluded_section:
+        if in_excluded_section and not ISO_DATE_TOKEN_RE.search(line):
             continue
-        if _checkbox_text(line) == target_text:
-            indexes.append(idx)
-    return indexes
+        text = _checkbox_text(line)
+        if text is not None and normalize(text) == wanted:
+            (dated_overlay if in_excluded_section else plain).append(idx)
+    # A task elsewhere wins over a dated overlay line with the same text.
+    return plain or dated_overlay
+
+
+def tick_lines(gtd_path: Path, wanted: dict[int, str]) -> list[int]:
+    """Tick the given 1-based lines of gtd.md, each only if it still reads as expected.
+
+    `wanted` maps a line number to the normalized text it had when parsed.
+    A line that has moved or changed since is left alone. Returns the line
+    numbers that were ticked.
+    """
+    text = gtd_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    done: list[int] = []
+    for number, expected in sorted(wanted.items()):
+        if not 1 <= number <= len(lines):
+            continue
+        line = lines[number - 1]
+        parsed = parse_checkbox_line(line)
+        if parsed is None or parsed.checked or normalize(line) != expected:
+            continue
+        lines[number - 1] = _replace_checkbox_state(line, True)
+        done.append(number)
+    if done:
+        trailing_newline = "\n" if text.endswith("\n") else ""
+        gtd_path.write_text("\n".join(lines) + trailing_newline, encoding="utf-8")
+    return done
 
 
 def sync_gtd_checkbox_line(

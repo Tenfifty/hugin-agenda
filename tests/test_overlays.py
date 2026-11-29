@@ -189,7 +189,7 @@ class GtdParsingTests(unittest.TestCase):
 ## Additions
 - [ ] Inside `2026-06-17`
 ## Other
-- [ ] Outside `2026-06-17`
+- [ ] Outside `{weekdays: [mon]}`
 """
         path = self._write_gtd(body)
         adds, _ = parse_overlays(path)
