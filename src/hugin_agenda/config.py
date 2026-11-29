@@ -103,7 +103,9 @@ class AgendaConfig(SharedConfig):
         return cls(
             **SharedConfig.fields_from_merged(merged),
             templates_dir=_opt_path(agenda.get("templates_dir")) or PACKAGED_TEMPLATES_DIR,
-            gtd_path=_opt_path(agenda.get("gtd_path")),
+            # `gtd_path` is shared with the tools that write to the inbox
+            # (hugin.inbox), so it may stand at the top level of hugin.yaml.
+            gtd_path=_opt_path(agenda.get("gtd_path") or merged.get("gtd_path")),
             calendar_id=agenda.get("calendar_id", "primary"),
             task_slot_minutes=int(agenda.get("task_slot_minutes", 30)),
             day_start_hour=int(agenda.get("day_start_hour", 9)),

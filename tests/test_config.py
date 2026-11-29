@@ -85,6 +85,14 @@ class SharedFieldsTests(unittest.TestCase):
         cfg = AgendaConfig.from_merged({"language": "sv", "archive_dirname": "old"})
         self.assertEqual(cfg.archive_dirname, "old")
 
+    def test_gtd_path_may_be_shared_at_the_top_level(self) -> None:
+        shared = AgendaConfig.from_merged({"gtd_path": "/tmp/shared.md"})
+        self.assertEqual(str(shared.gtd_path), "/tmp/shared.md")
+        own = AgendaConfig.from_merged(
+            {"gtd_path": "/tmp/shared.md", "agenda": {"gtd_path": "/tmp/own.md"}}
+        )
+        self.assertEqual(str(own.gtd_path), "/tmp/own.md")
+
 
 if __name__ == "__main__":
     unittest.main()
