@@ -56,7 +56,7 @@ function makeApp(files, activePath, cursorLine) {
   const app = {
     workspace: { activeEditor: { editor }, getActiveFile: () => handle(activePath) },
     vault: {
-      getFiles: () => [handle("_hugin/skript/gtd_lines.js")],
+      getFiles: () => [handle("_hugin/skript/gtd_lines.js"), ...Object.keys(files).map(handle)],
       adapter: { read: async () => fs.readFileSync(path.join(SCRIPTS, "gtd_lines.js"), "utf8") },
       getAbstractFileByPath: (p) => (p in files ? handle(p) : null),
       read: async (file) => files[file.path],
@@ -108,6 +108,20 @@ const JOURNAL = [
   "- [x] Gammalt",
 ].join("\n");
 
+// A day under way: routines from the template and from a rule in gtd.md are
+// passed over, a dated line from gtd.md is a task like any other.
+const TEMPLATE = ["### Agenda", "- [ ] Stretch", "", "- [ ] Städa, 30m", "- [ ] Balans"].join("\n");
+const GTD_RULES = [
+  "## Tillägg",
+  "- [ ] Ring VVS `2026-11-29`",
+  "- [ ] Kleer `{every_n_days_from: [2026-05-29, 7]}`",
+  "### Söndagar `{weekdays: [sun]}`",
+  "- [ ] Hämtmat",
+  GTD,
+].join("\n");
+const dayUnderWay = (...agenda) =>
+  ["## <2026-11-29 Sun>", "### Agenda", ...agenda, "", "## <2026-11-28 Sat>", "### Agenda", "- [ ] Äldre"].join("\n");
+
 const moveToSoon = require(path.join(SCRIPTS, "move_to_soon.js"));
 const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
 
@@ -140,7 +154,7 @@ const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
   await moveToSoon({ app: t.app });
   assert.strictEqual(t.editor.getValue(), GTD);
 
-  // Schedule into the agenda: the block leaves gtd.md and lands after the last ticked item.
+  // Schedule into the agenda: the block leaves gtd.md and lands above the first unticked item.
   t = makeApp({ "gtd.md": GTD, "journal/journal.md": JOURNAL }, "gtd.md", 2);
   await schedule({ app: t.app, quickAddApi: answers((names, vals) => {
     assert.strictEqual(names[0], "Agendan (sön 29/11)");
@@ -157,6 +171,65 @@ const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
     "- [ ] Granska manus [[Boken - nuläge|Boken]]",
     "\t- [ ] Kapitel 1",
     "- [ ] Hugin 2.0 (27/11)",
+  ]);
+
+  // Routines are passed over, also one with a note on it; the first own line is the anchor.
+  const at = GTD_RULES.split("\n").indexOf("- [ ] Fråga Kim om budget [[summary-1|möte 19/11]]");
+  const vault = (journalText) => ({
+    "gtd.md": GTD_RULES,
+    "journal/journal.md": journalText,
+    "_hugin/mallar/agenda_base.md": TEMPLATE,
+  });
+  t = makeApp(
+    vault(dayUnderWay(
+      "- [x] Bastu",
+      "- [ ] Stretch",
+      "- [ ] Städa, 30m (+5m)",
+      "\t- [ ] Diska",
+      "- [ ] Kleer",
+      "- [x] Hämtmat",
+      "- [ ] Kontakta Alex",
+      "- [ ] Balans"
+    )),
+    "gtd.md",
+    at
+  );
+  await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  journal = t.files["journal/journal.md"].split("\n");
+  assert.deepStrictEqual(journal.slice(7, 10), [
+    "- [x] Hämtmat",
+    "- [ ] Fråga Kim om budget [[summary-1|möte 19/11]]",
+    "- [ ] Kontakta Alex",
+  ]);
+
+  // A dated line from gtd.md is no routine: the block goes above it.
+  t = makeApp(vault(dayUnderWay("- [ ] Stretch", "- [ ] Ring VVS (27/11)", "- [ ] Balans")), "gtd.md", at);
+  await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  journal = t.files["journal/journal.md"].split("\n");
+  assert.deepStrictEqual(journal.slice(2, 5), [
+    "- [ ] Stretch",
+    "- [ ] Fråga Kim om budget [[summary-1|möte 19/11]]",
+    "- [ ] Ring VVS (27/11)",
+  ]);
+
+  // Only routines left: right after the last ticked item.
+  t = makeApp(vault(dayUnderWay("- [x] Stretch", "- [x] Eget", "\t- [x] Del", "- [ ] Hämtmat", "- [ ] Balans")), "gtd.md", at);
+  await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  journal = t.files["journal/journal.md"].split("\n");
+  assert.deepStrictEqual(journal.slice(4, 7), [
+    "\t- [x] Del",
+    "- [ ] Fråga Kim om budget [[summary-1|möte 19/11]]",
+    "- [ ] Hämtmat",
+  ]);
+
+  // Only routines and nothing ticked: first in the agenda.
+  t = makeApp(vault(dayUnderWay("- [ ] Stretch", "- [ ] Balans")), "gtd.md", at);
+  await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  journal = t.files["journal/journal.md"].split("\n");
+  assert.deepStrictEqual(journal.slice(1, 4), [
+    "### Agenda",
+    "- [ ] Fråga Kim om budget [[summary-1|möte 19/11]]",
+    "- [ ] Stretch",
   ]);
 
   // A day from the inbox: dated and moved to the top of Soon.

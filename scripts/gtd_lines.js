@@ -8,11 +8,21 @@ const GTD_PATH = "gtd.md";
 const JOURNAL_PATH = "journal/journal.md";
 const SOON_HEADINGS = ["Soon"];
 const INBOX_HEADINGS = ["Inkorg", "Inbox"];
+const OVERLAY_HEADINGS = ["Tillägg", "Additions"];
+// The agenda templates, as hugin-agenda names them: agenda_<name>.md.
+const TEMPLATE_NAME = /^agenda_.+\.md$/;
 
 const DATE_TOKEN = /\s*`\d{4}-\d{2}-\d{2}`/g;
 const ORIGIN = /\s*\(\d{1,2}\/\d{1,2}\)/g;
 // A research link and its status marker must stay last on the line.
 const RESEARCH_TAIL = /(\s*\[\[[^\]]+\|Research\]\](?:\s*[🔄❓✅🛑]️?)?)\s*$/u;
+const BACKTICK_TOKEN = /\s*`[^`]*`/g;
+const ISO_TOKEN = /`\d{4}-\d{2}-\d{2}`/;
+const RULE_TOKEN = /`\{[^`]*\}`/;
+const CHECKBOX = /^[ \t]*-\s+\[[ xX]\]\s+\S/;
+const OPEN_TOP_ITEM = /^-\s+\[ \]\s+\S/;
+// What gets appended to a routine line to note how it went: "+23m", "2", "(kort)".
+const ANNOTATION = /^[+\d(]/;
 const LIST_ITEM = /^[ \t]*-\s+\S/;
 const ENTRY = /^##\s+<(\d{4}-\d{2}-\d{2})/;
 
@@ -135,11 +145,56 @@ function latestAgendaDate(journalText) {
   return null;
 }
 
+// The text of a line for comparing an agenda line with its source: no
+// checkbox, no backtick token (date or rule), no origin date.
+function normalize(line) {
+  return line
+    .replace(/^[ \t]*-\s+(\[[ xX]\]\s+)?/, "")
+    .replace(BACKTICK_TOKEN, "")
+    .replace(ORIGIN, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Normalized texts of the routine lines: every checkbox line in the agenda
+// templates, and the rule-driven lines under ## Tillägg in gtd.md. A line
+// there with only a date is a task of its own, not a routine.
+function routineTexts(gtdText, templateTexts) {
+  const out = new Set();
+  for (const text of templateTexts) {
+    for (const line of text.split("\n")) if (CHECKBOX.test(line)) out.add(normalize(line));
+  }
+  const lines = gtdText.split("\n");
+  const start = headingIndex(lines, OVERLAY_HEADINGS);
+  if (start < 0) return out;
+  let named = false;
+  for (let i = start + 1; i < lines.length && !/^##\s/.test(lines[i]); i += 1) {
+    if (/^###\s/.test(lines[i])) named = true;
+    else if (CHECKBOX.test(lines[i])) {
+      const datedOnly = ISO_TOKEN.test(lines[i]) && !RULE_TOKEN.test(lines[i]);
+      if (named || !datedOnly) out.add(normalize(lines[i]));
+    }
+  }
+  return out;
+}
+
+// A routine still counts when a note was appended to it ("Städa, 30m +23m").
+function isRoutine(line, routines) {
+  const text = normalize(line);
+  if (routines.has(text)) return true;
+  for (const routine of routines) {
+    if (text.startsWith(routine + " ") && ANNOTATION.test(text.slice(routine.length + 1))) return true;
+  }
+  return false;
+}
+
 // Journal text with the block in the latest day's agenda, or null when that
-// day has no agenda. On a day that is under way the block goes right after
-// the last ticked item, which is where the day has got to. On a day with
-// nothing ticked it goes last, so several scheduled lines keep their order.
-function addToAgenda(journalText, blockLines) {
+// day has no agenda. The block goes above the first unticked item that is not
+// a routine (`routines` from routineTexts), so it is the next thing of the
+// user's own to do. When everything left is routines, it goes right after the
+// last ticked item, which is where the day has got to, or first in an agenda
+// with nothing ticked.
+function addToAgenda(journalText, blockLines, routines = new Set()) {
   const lines = journalText.split("\n");
   const entryAt = lines.findIndex((line) => ENTRY.test(line));
   if (entryAt < 0) return null;
@@ -153,14 +208,21 @@ function addToAgenda(journalText, blockLines) {
   if (agendaAt < 0) return null;
   let end = agendaAt + 1;
   while (end < lines.length && !/^#{1,6}\s/.test(lines[end])) end += 1;
-  let last = end - 1;
-  while (last > agendaAt && !lines[last].trim()) last -= 1;
 
-  let insertAt = last + 1;
-  for (let i = last; i > agendaAt; i -= 1) {
-    if (/^-\s+\[[xX]\]\s/.test(lines[i])) {
-      insertAt = blockAt(lines, i).end;
+  let insertAt = -1;
+  for (let i = agendaAt + 1; i < end; i += 1) {
+    if (OPEN_TOP_ITEM.test(lines[i]) && !isRoutine(lines[i], routines)) {
+      insertAt = i;
       break;
+    }
+  }
+  if (insertAt < 0) {
+    insertAt = agendaAt + 1;
+    for (let i = end - 1; i > agendaAt; i -= 1) {
+      if (/^-\s+\[[xX]\]\s/.test(lines[i])) {
+        insertAt = blockAt(lines, i).end;
+        break;
+      }
     }
   }
   return [...lines.slice(0, insertAt), ...blockLines, ...lines.slice(insertAt)].join("\n");
@@ -225,6 +287,7 @@ module.exports = {
   JOURNAL_PATH,
   SOON_HEADINGS,
   INBOX_HEADINGS,
+  TEMPLATE_NAME,
   LABELS,
   language,
   blockAt,
@@ -236,6 +299,9 @@ module.exports = {
   withoutOrigin,
   addToSoon,
   latestAgendaDate,
+  normalize,
+  routineTexts,
+  isRoutine,
   addToAgenda,
   parseIso,
   toIso,

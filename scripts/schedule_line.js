@@ -2,7 +2,8 @@
 //
 // In gtd.md the menu offers:
 //   - the agenda: the block moves into the latest day's "### Agenda" in the
-//     journal. From there it rolls to the next day until it is ticked.
+//     journal, above the first unticked item that is not a routine. From
+//     there it rolls to the next day until it is ticked.
 //   - a day: the line gets that date and stays where it is (a line in the
 //     inbox also moves to the top of Soon). hugin-agenda shows a dated line
 //     from its date until it is ticked.
@@ -46,6 +47,13 @@ function replaceLines(editor, start, end, replacement) {
       { line: last, ch: editor.getLine(last).length }
     );
   }
+}
+
+// The routine lines: the agenda templates in the vault and the rules in gtd.md.
+async function loadRoutines(app, h, gtdText) {
+  const templates = app.vault.getFiles().filter((f) => h.TEMPLATE_NAME.test(f.name));
+  const texts = await Promise.all(templates.map((f) => app.vault.read(f)));
+  return h.routineTexts(gtdText, texts);
 }
 
 async function pickDate(h, labels, quickAddApi, from, extra) {
@@ -128,7 +136,8 @@ module.exports = async ({ app, quickAddApi }) => {
   if (choice === "agenda") {
     moved[0] = h.withoutDate(moved[0]);
     if (h.addToAgenda(journalText, moved) === null) return notify(labels.noAgenda);
-    await app.vault.process(journalFile, (text) => h.addToAgenda(text, moved) ?? text);
+    const routines = await loadRoutines(app, h, gtdText);
+    await app.vault.process(journalFile, (text) => h.addToAgenda(text, moved, routines) ?? text);
     replaceLines(editor, block.start, block.end, []);
     editor.setCursor({ line: Math.min(block.start, editor.lastLine()), ch: 0 });
     return notify(labels.toAgenda + h.shortLabel(h.parseIso(agendaIso), labels));
