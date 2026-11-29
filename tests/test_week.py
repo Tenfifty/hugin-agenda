@@ -41,6 +41,7 @@ GTD = """\
 - [ ] Vattna `2026-10-10..2026-10-13`
 - [ ] Återvinn glas `{every_n_days_from: [2026-10-13, 28]}`
 - [ ] Kleer `{every_n_days_from: [2026-10-02, 7]}`
+- [ ] Vädra `{every_n_days_from: [2026-10-12, 3]}`
 ### Kontor `{weekdays: [mon, thu]}`
 - [ ] Fika *~{15:00 - 15:30}*
 ## Borttagningar
@@ -103,7 +104,7 @@ class PlanWeekTests(WeekTestCase):
 
     def test_routines_follow_rules_and_removals(self) -> None:
         plans = self.plans()
-        self.assertEqual(plans[0].routines, ["Stretch", "Vattna", "Fika 15:00–15:30"])
+        self.assertEqual(plans[0].routines, ["Stretch", "Vattna", "Vädra", "Fika 15:00–15:30"])
         self.assertEqual(plans[1].routines, ["Stretch", "Bastu", "Vattna"])
         self.assertEqual(plans[1].recurring, ["Återvinn glas"])
 
@@ -158,11 +159,13 @@ class RenderTests(WeekTestCase):
         self.assertIn("**mån 12/10** · 3 h bokat", text)
         self.assertIn("- 09:00–12:00 Workshop ⚠️ krock", text)
         self.assertIn("**tor 15/10**\n- 📌 Lufta elementen", text)
-        # Every fourth week: on its day, not in the routine table.
+        # Every week or rarer: on its day, not in the routine table.
         self.assertIn("**tis 13/10**\n- 🔁 Återvinn glas", text)
+        self.assertIn("**fre 16/10**\n- 🔁 Kleer", text)
         self.assertNotIn("| Återvinn glas |", text)
-        # Weekly is a routine like the weekday rules.
-        self.assertIn("| Kleer |  |  |  |  | ● |  |  |", text)
+        self.assertNotIn("| Kleer |", text)
+        # More often than weekly is a routine.
+        self.assertIn("| Vädra | ● |  |  | ● |  |  | ● |", text)
         self.assertIn("| Fika 15:00–15:30 | ● |  |  | ● |  |  |  |", text)
         self.assertIn("*Varje dag:* Stretch", text)
 

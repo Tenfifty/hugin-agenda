@@ -156,8 +156,8 @@ writes nothing.
   clashes marked.
 - Dated additions (a bare `` `YYYY-MM-DD` ``) on their day. Unchecked ones whose
   date has passed are listed under an overdue heading at the top.
-- Additions that come round less often than weekly (`every_n_days_from` with
-  more than seven days between) on their day, marked 🔁.
+- Additions that come round weekly or less often (`every_n_days_from` with
+  seven days or more between) on their day, marked 🔁.
 - Routines (other recurring additions, date ranges, named sections and the base
   template's items, after removals) in a table with one column per day.
   Routines that fire every day are summarised on one line instead.

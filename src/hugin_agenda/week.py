@@ -12,9 +12,8 @@ date range is a window rather than a task waiting to be done, so it counts as
 a routine, like everything else from the overlays and the base template:
 routines that fire every day are summarised on one line, the rest are shown in
 a table with one column per day. The exception is an `every_n_days_from` rule
-with more than a week between the days: it fires at most once in the overview
-and not every week, so it is listed on its day, where it is not missed among
-the daily routines.
+with a week or more between the days: it fires at most once in the overview,
+so it is listed on its day, where it is not missed among the daily routines.
 """
 from __future__ import annotations
 
@@ -70,7 +69,7 @@ class DayPlan:
     events: list[Any]  # agenda.CalendarEvent: title, start, end, all_day
     dated: list[str]
     routines: list[str]
-    recurring: list[str] = field(default_factory=list)  # rarer than weekly
+    recurring: list[str] = field(default_factory=list)  # weekly or rarer
 
 
 def item_text(line: str) -> str:
@@ -91,10 +90,10 @@ def template_routines(template_lines: Iterable[str]) -> list[str]:
     return [line for line in template_lines if _CHECKBOX_RE.match(line)]
 
 
-def is_rarer_than_weekly(addition: Addition) -> bool:
-    """An `every_n_days_from` rule with more than seven days between the days."""
+def is_weekly_or_rarer(addition: Addition) -> bool:
+    """An `every_n_days_from` rule with seven days or more between the days."""
     rule = addition.rule.raw.get("every_n_days_from")
-    return bool(rule) and int(rule[1]) > WEEK_DAYS
+    return bool(rule) and int(rule[1]) >= WEEK_DAYS
 
 
 def last_date(addition: Addition) -> date:
@@ -132,9 +131,9 @@ def plan_week(
         rems = active_removals(removals, day, override, suppress_named)
         dated = apply_removals([a.text for a in fired if is_dated(a)], rems)
         rules = [a for a in fired if not is_dated(a)]
-        recurring = apply_removals([a.text for a in rules if is_rarer_than_weekly(a)], rems)
+        recurring = apply_removals([a.text for a in rules if is_weekly_or_rarer(a)], rems)
         routines = apply_removals(
-            base + [a.text for a in rules if not is_rarer_than_weekly(a)], rems
+            base + [a.text for a in rules if not is_weekly_or_rarer(a)], rems
         )
         plans.append(
             DayPlan(
