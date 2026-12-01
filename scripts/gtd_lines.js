@@ -43,6 +43,7 @@ const LABELS = {
     badDate: "Förstod inte datumet: ",
     toAgenda: "Flyttad till agendan ",
     toSoon: "Flyttad överst i Soon",
+    toParent: "Flyttad tillbaka under ",
     dated: "Datum satt: ",
   },
   en: {
@@ -61,6 +62,7 @@ const LABELS = {
     badDate: "Could not read the date: ",
     toAgenda: "Moved to the agenda ",
     toSoon: "Moved to the top of Soon",
+    toParent: "Moved back under ",
     dated: "Date set: ",
   },
 };
@@ -85,6 +87,90 @@ function blockAt(lines, index) {
     end += 1;
   }
   return { start: index, end };
+}
+
+function widthOf(line) {
+  return indentOf(line).replace(/\t/g, "    ").length;
+}
+
+// Indexes of the list items that the line at `index` stands under, outermost first.
+function ancestorsOf(lines, index) {
+  const out = [];
+  let width = widthOf(lines[index]);
+  for (let i = index - 1; i >= 0 && width > 0; i -= 1) {
+    const line = lines[i];
+    if (!line.trim() || /^#/.test(line)) break;
+    if (!LIST_ITEM.test(line)) continue;
+    const w = widthOf(line);
+    if (w < width) {
+      out.unshift(i);
+      width = w;
+    }
+  }
+  return out;
+}
+
+// A parent line carried along as structure: no indent, date, origin date or
+// time, and unticked, since something under it is still to do.
+function structureLine(line) {
+  return withoutOrigin(withoutDate(line))
+    .replace(/\s*\*\s*~\{[^}]*\}\s*\*/g, "")
+    .replace(/^[ \t]*(-\s+)\[[xX]\]/, "$1[ ]")
+    .replace(/^[ \t]+/, "")
+    .replace(/\s+$/, "");
+}
+
+function untick(line) {
+  return line.replace(/^([ \t]*-\s+)\[[xX]\]/, "$1[ ]");
+}
+
+// `block` (dedented lines) put under the chain `path` (structure lines,
+// outermost first) within lines [from, to). The chain is followed from a
+// top-level item with the same text as far as it matches; the rest of it is
+// written out. The parents it goes under are unticked. Returns the new lines,
+// or null when no top-level item matches the top of the chain.
+function insertUnder(lines, from, to, path, block) {
+  const same = (i, text) => LIST_ITEM.test(lines[i]) && normalize(lines[i]) === normalize(text);
+  let at = -1;
+  for (let i = from; i < to; i += 1) {
+    if (widthOf(lines[i]) === 0 && same(i, path[0])) {
+      at = i;
+      break;
+    }
+  }
+  if (at < 0) return null;
+  const chain = [at];
+  let k = 1;
+  for (; k < path.length; k += 1) {
+    const { end } = blockAt(lines, at);
+    let next = -1;
+    for (let i = at + 1; i < end; i += 1) {
+      const above = ancestorsOf(lines, i);
+      if (above[above.length - 1] === at && same(i, path[k])) {
+        next = i;
+        break;
+      }
+    }
+    if (next < 0) break;
+    at = next;
+    chain.push(at);
+  }
+  const prefix = indentOf(lines[at]);
+  const rest = path.slice(k).map((line, n) => prefix + "\t".repeat(n + 1) + line);
+  const deeper = prefix + "\t".repeat(path.length - k + 1);
+  const added = [...rest, ...block.map((line) => deeper + line)];
+  const out = [...lines];
+  for (const i of chain) out[i] = untick(out[i]);
+  const end = blockAt(out, at).end;
+  return [...out.slice(0, end), ...added, ...out.slice(end)];
+}
+
+// The chain written out as a new block: the parents, then the block under them.
+function nested(path, block) {
+  return [
+    ...path.map((line, n) => "\t".repeat(n) + line),
+    ...block.map((line) => "\t".repeat(path.length) + line),
+  ];
 }
 
 // The block's lines moved out to the top level.
@@ -228,6 +314,45 @@ function addToAgenda(journalText, blockLines, routines = new Set()) {
   return [...lines.slice(0, insertAt), ...blockLines, ...lines.slice(insertAt)].join("\n");
 }
 
+// The latest day's agenda as [first line, end) in `lines`, or null.
+function agendaRange(lines) {
+  const entryAt = lines.findIndex((line) => ENTRY.test(line));
+  if (entryAt < 0) return null;
+  for (let i = entryAt + 1; i < lines.length && !/^##\s/.test(lines[i]); i += 1) {
+    if (/^###\s+Agenda\b/.test(lines[i])) {
+      let end = i + 1;
+      while (end < lines.length && !/^#{1,6}\s/.test(lines[end])) end += 1;
+      return { start: i + 1, end };
+    }
+  }
+  return null;
+}
+
+// Journal text with the block in the latest day's agenda under its parents
+// (`path`, structure lines): under the same parents if the agenda has them,
+// otherwise as a new block with them, placed as addToAgenda places one.
+// Null when that day has no agenda.
+function addToAgendaUnder(journalText, path, blockLines, routines = new Set()) {
+  if (!path.length) return addToAgenda(journalText, blockLines, routines);
+  const lines = journalText.split("\n");
+  const range = agendaRange(lines);
+  if (!range) return null;
+  const merged = insertUnder(lines, range.start, range.end, path, blockLines);
+  if (merged) return merged.join("\n");
+  return addToAgenda(journalText, nested(path, blockLines), routines);
+}
+
+// gtd.md text with the block back under its parents if gtd.md has the top
+// one, otherwise first under ## Soon. Null when there is no Soon either.
+function addToGtdUnder(text, path, blockLines) {
+  if (path.length) {
+    const lines = text.split("\n");
+    const merged = insertUnder(lines, 0, lines.length, path, blockLines);
+    if (merged) return merged.join("\n");
+  }
+  return addToSoon(text, blockLines);
+}
+
 function parseIso(iso) {
   const [y, m, d] = iso.split("-").map(Number);
   return new Date(y, m - 1, d);
@@ -291,6 +416,11 @@ module.exports = {
   LABELS,
   language,
   blockAt,
+  ancestorsOf,
+  structureLine,
+  insertUnder,
+  addToAgendaUnder,
+  addToGtdUnder,
   dedent,
   headingIndex,
   sectionOf,

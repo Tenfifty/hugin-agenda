@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from . import journal
@@ -165,49 +165,95 @@ def is_due(node: Node, target: date) -> bool:
     return node.checked is False and not node.held and since(node, target) is not None
 
 
-def _shown(node: Node, target: date) -> bool:
-    return any(is_due(n, target) for n in node.walk())
-
-
 def _uncheck(line: str) -> str:
     return CHECK_STATE_RE.sub(r"\1 \2", line)
 
 
-def _render(node: Node, target: date, prefix: str, under_due: bool) -> list[str]:
-    """The node and what is shown under it.
+def _is_note(node: Node) -> bool:
+    return node.checked is None and not any(n.checked is not None for n in node.walk())
 
-    A due line takes its open due sub-items and its notes; a parent shown as
-    structure takes only the branches with something due.
+
+def select(node: Node, pick, depth: int = 0, under_picked: bool = False) -> list[tuple[Node, int, bool]]:
+    """(node, depth, picked) for the node and what is shown under it.
+
+    A picked line takes its picked sub-items and its notes; a parent of a
+    picked line comes as structure and takes only the branches with something
+    picked in them.
     """
-    due = is_due(node, target)
+    picked = pick(node)
+    out = [(node, depth, picked)]
+    for child in node.children:
+        if _is_note(child):
+            if picked or under_picked:
+                out.extend(select(child, lambda n: False, depth + 1, under_picked=True))
+        elif any(pick(n) for n in child.walk()):
+            out.extend(select(child, pick, depth + 1))
+    return out
+
+
+def _agenda_line(node: Node, picked: bool, target: date, prefix: str) -> str:
     line = node.line[len(prefix):] if node.line.startswith(prefix) else node.line.lstrip(" \t")
     line = _uncheck(DATE_TOKEN_RE.sub("", line))
-    if due and node.dates:
+    if picked and node.dates:
         day = since(node, target)
         if day is not None and day < target:
             line = journal.with_origin(line, day)
-    out = [line]
-    for child in node.children:
-        if child.checked is None and not any(n.checked is not None for n in child.walk()):
-            if due or under_due:
-                out.extend(_render(child, target, prefix, under_due=True))
-        elif _shown(child, target):
-            out.extend(_render(child, target, prefix, under_due=due))
-    return out
+    return line
 
 
 def due_blocks(roots: list[Node], target: date) -> list[tuple[date, list[str]]]:
     """(earliest date due, lines) for every root with something due on `target`,
     earliest first."""
+    pick = lambda n: is_due(n, target)  # noqa: E731
     blocks: list[tuple[date, list[str]]] = []
     for root in roots:
-        due = [since(n, target) for n in root.walk() if is_due(n, target)]
+        due = [since(n, target) for n in root.walk() if pick(n)]
         if not due:
             continue
         prefix = root.line[: len(root.line) - len(root.line.lstrip(" \t"))]
-        blocks.append((min(due), _render(root, target, prefix, under_due=False)))
+        lines = [_agenda_line(n, picked, target, prefix) for n, _, picked in select(root, pick)]
+        blocks.append((min(due), lines))
     blocks.sort(key=lambda block: block[0])
     return blocks
+
+
+@dataclass
+class WeekLine:
+    depth: int
+    text: str  # the line without checkbox, date token or indent
+    dated: bool  # picked, with a date of its own (not inherited, not structure)
+    day: date | None  # that date, for a dated line
+
+
+def week_blocks(roots: list[Node], pick, target: date) -> list[list[WeekLine]]:
+    """Blocks of the lines `pick` chooses, with their parents as structure and
+    no notes, earliest first. `target` is the day dates are read against."""
+    blocks: list[tuple[date, list[WeekLine]]] = []
+    for root in roots:
+        days = [since(n, target) for n in root.walk() if pick(n)]
+        if not days:
+            continue
+        out = []
+        for node, depth, picked in select(root, pick):
+            if node.checked is None and _is_note(node):
+                continue
+            text = journal.normalize(DATE_TOKEN_RE.sub("", node.line))
+            dated = picked and bool(node.dates)
+            out.append(WeekLine(depth, text, dated, since(node, target) if dated else None))
+        blocks.append((min(days), out))
+    blocks.sort(key=lambda block: block[0])
+    return [lines for _, lines in blocks]
+
+
+def new_on(roots: list[Node], day: date) -> list[list[WeekLine]]:
+    """What becomes due on `day`: lines whose own or inherited date is `day`."""
+    return week_blocks(roots, lambda n: is_due(n, day) and since(n, day) == day, day)
+
+
+def overdue_before(roots: list[Node], start: date) -> list[list[WeekLine]]:
+    """What is due already before `start` and still open."""
+    before = start - timedelta(days=1)
+    return week_blocks(roots, lambda n: is_due(n, before), before)
 
 
 def generated_texts(roots: list[Node]) -> set[str]:

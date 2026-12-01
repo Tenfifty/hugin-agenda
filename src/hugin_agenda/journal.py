@@ -197,7 +197,31 @@ def is_generated(line: str, routines: set[str], dated: set[str]) -> bool:
     return False
 
 
+def routine_key(text: str) -> str:
+    """What a routine is known by from day to day: the text before a comma,
+    so `Städa, 30m` and `Städa, 20m` are the same routine."""
+    return text.split(",", 1)[0].strip()
+
+
+def _routine_of(line: str, routines: set[str]) -> str | None:
+    """The routine a line is, also with a note appended to it."""
+    text = normalize(line)
+    if text in routines:
+        return text
+    for routine in routines:
+        if text.startswith(routine + " ") and ANNOTATION_RE.match(text[len(routine) + 1 :]):
+            return routine
+    return None
+
+
 def carry_over(entry: Entry, routines: set[str], dated: set[str]) -> list[list[str]]:
+    """carry_over_anchored without the anchors."""
+    return [lines for lines, _ in carry_over_anchored(entry, routines, dated)]
+
+
+def carry_over_anchored(
+    entry: Entry, routines: set[str], dated: set[str]
+) -> list[tuple[list[str], str | None]]:
     """The blocks of `entry`'s agenda that roll to the next day.
 
     A top-level line the user wrote rolls with its open sub-items if anything
@@ -206,27 +230,83 @@ def carry_over(entry: Entry, routines: set[str], dated: set[str]) -> list[list[s
     first left undone, as `(27/11)`, and keeps it on later days; a time the
     user put on it is dropped, since it belonged to that day. A generated
     sub-item under a generated line (a dated gtd.md block) does not roll
-    either; the user's own lines anywhere under it do.
-    """
-    blocks: list[list[str]] = []
+    either; the user's own lines anywhere under it do, with the gtd.md lines
+    above them as structure, so the block can be merged with the one gtd.md
+    gives the next day.
 
-    def visit(node: Node) -> None:
+    Each block comes with an anchor: for the user's lines under a routine,
+    the routine's key (routine_key), so the next agenda can put them under
+    the first line of the same routine; otherwise None.
+    """
+    blocks: list[tuple[list[str], str | None]] = []
+
+    def from_gtd(node: Node) -> bool:
+        return normalize(node.line) in dated and not EVENT_MARKER_RE.search(node.line)
+
+    def visit(node: Node, above: list[Node], anchor: str | None) -> None:
         if is_generated(node.line, routines, dated):
+            # Parents from gtd.md come along as structure, a routine or an
+            # event does not; under a routine the lines are anchored to it.
+            below = above + [node] if from_gtd(node) else []
+            routine = None if from_gtd(node) else _routine_of(node.line, routines)
+            if EVENT_MARKER_RE.search(node.line):
+                routine = None
+            child_anchor = routine_key(routine) if routine else None
             for child in node.children:
                 if child.checked is not None:
-                    visit(child)
+                    visit(child, below, child_anchor)
             return
         if not node.is_open():
             return
-        prefix = node.line[: len(node.line) - len(node.line.lstrip(" \t"))]
+        top = above[0] if above else node
+        prefix = top.line[: len(top.line) - len(top.line.lstrip(" \t"))]
         lines = _open_lines(node, prefix)
         lines[0] = with_origin(OWN_TIME_MARKER_RE.sub("", lines[0]), entry.day)
-        blocks.append(lines)
+        parents = [
+            _untick(OWN_TIME_MARKER_RE.sub("", ORIGIN_RE.sub("", ISO_DATE_TOKEN_RE.sub("", n.line))))
+            for n in above
+        ]
+        parents = [line[len(prefix):] if line.startswith(prefix) else line.lstrip(" \t") for line in parents]
+        blocks.append((parents + lines, anchor))
 
     for root in _tree(agenda_lines(entry)):
         if root.checked is not None:
-            visit(root)
+            visit(root, [], None)
     return blocks
+
+
+def merge_blocks(a: list[str], b: list[str]) -> list[str]:
+    """Block `b` merged into block `a`, which has the same top line.
+
+    Lines are matched by their text under the same parent; what `b` has that
+    `a` lacks goes last under its parent. Of two matching lines the one with
+    an origin date is kept. Indentation is rewritten with tabs.
+    """
+    def same(x: Node, y: Node) -> bool:
+        return (x.checked is None) == (y.checked is None) and normalize(x.line) == normalize(y.line)
+
+    def merge(x: Node, y: Node) -> None:
+        if ORIGIN_RE.search(y.line) and not ORIGIN_RE.search(x.line):
+            x.line = y.line
+        for child in y.children:
+            match = next((c for c in x.children if same(c, child)), None)
+            if match is None:
+                x.children.append(child)
+            else:
+                merge(match, child)
+
+    def lines(node: Node, depth: int) -> list[str]:
+        out = ["\t" * depth + node.line.lstrip(" \t")]
+        for child in node.children:
+            out += lines(child, depth + 1)
+        return out
+
+    first, second = _tree(a), _tree(b)
+    merge(first[0], second[0])
+    out: list[str] = []
+    for root in first + second[1:]:
+        out += lines(root, 0)
+    return out
 
 
 def previous_entry(entries: list[Entry], target: date) -> Entry | None:

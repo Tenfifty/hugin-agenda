@@ -278,6 +278,76 @@ const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
   assert.strictEqual(t.editor.getValue(), GTD);
   assert.strictEqual(t.files["journal/journal.md"], JOURNAL);
 
+  // A sub-item goes to the agenda with its parents as structure; they stay in gtd.md.
+  const NESTED = [
+    "## Soon",
+    "- [ ] Hugin 2.0",
+    "\t- [ ] Testa Claude Work",
+    "\t- [ ] Föredrag `2026-12-03`",
+    "\t\t- [ ] Skriv utkast `2026-12-01`",
+    "\t\t\t- [ ] Disposition",
+    "- [ ] Annat",
+  ].join("\n");
+  t = makeApp({ "gtd.md": NESTED, "journal/journal.md": JOURNAL }, "gtd.md", 4);
+  await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  assert.deepStrictEqual(t.editor.getValue().split("\n"), [
+    "## Soon",
+    "- [ ] Hugin 2.0",
+    "\t- [ ] Testa Claude Work",
+    "\t- [ ] Föredrag `2026-12-03`",
+    "- [ ] Annat",
+  ]);
+  journal = t.files["journal/journal.md"].split("\n");
+  assert.deepStrictEqual(journal.slice(6, 12), [
+    "- [x] Bastu",
+    "- [ ] Hugin 2.0 (27/11)",
+    "\t- [ ] Designa",
+    "\t- [ ] Föredrag",
+    "\t\t- [ ] Skriv utkast",
+    "\t\t\t- [ ] Disposition",
+  ]);
+
+  // Parents the agenda lacks come as a new block; a ticked parent there is unticked.
+  const AGENDA_TICKED = JOURNAL.replace("- [ ] Hugin 2.0 (27/11)", "- [x] Hugin 2.0");
+  t = makeApp({ "gtd.md": NESTED, "journal/journal.md": AGENDA_TICKED }, "gtd.md", 2);
+  await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  journal = t.files["journal/journal.md"].split("\n");
+  assert.deepStrictEqual(journal.slice(7, 10), [
+    "- [ ] Hugin 2.0",
+    "\t- [ ] Designa",
+    "\t- [ ] Testa Claude Work",
+  ]);
+  t = makeApp({ "gtd.md": NESTED.replace("Hugin 2.0", "Annat projekt"), "journal/journal.md": JOURNAL }, "gtd.md", 2);
+  await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  journal = t.files["journal/journal.md"].split("\n");
+  assert.deepStrictEqual(journal.slice(6, 10), [
+    "- [x] Bastu",
+    "- [ ] Annat projekt",
+    "\t- [ ] Testa Claude Work",
+    "- [ ] Hugin 2.0 (27/11)",
+  ]);
+
+  // From the journal a sub-item goes back under its parent in gtd.md, dated.
+  t = makeApp({ "gtd.md": NESTED, "journal/journal.md": JOURNAL }, "journal/journal.md", 8);
+  await schedule({ app: t.app, quickAddApi: answers("2026-12-02") });
+  assert.ok(!t.editor.getValue().includes("Designa"));
+  assert.ok(t.editor.getValue().includes("- [ ] Hugin 2.0 (27/11)"));
+  assert.deepStrictEqual(t.files["gtd.md"].split("\n").slice(1, 8), [
+    "- [ ] Hugin 2.0",
+    "\t- [ ] Testa Claude Work",
+    "\t- [ ] Föredrag `2026-12-03`",
+    "\t\t- [ ] Skriv utkast `2026-12-01`",
+    "\t\t\t- [ ] Disposition",
+    "\t- [ ] Designa `2026-12-02`",
+    "- [ ] Annat",
+  ]);
+  assert.ok(globalThis.lastNotice.startsWith("Moved back under Hugin 2.0"), globalThis.lastNotice);
+
+  // Without its parent in gtd.md it goes to the top of Soon, as a line of its own.
+  t = makeApp({ "gtd.md": GTD, "journal/journal.md": JOURNAL }, "journal/journal.md", 8);
+  await schedule({ app: t.app, quickAddApi: answers("soon") });
+  assert.strictEqual(t.files["gtd.md"].split("\n")[6], "- [ ] Designa");
+
   console.log("macros ok");
 })().catch((error) => {
   console.error(error);

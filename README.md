@@ -34,7 +34,11 @@ live in later sections; this is the mental model.
    came from. A line you wrote or scheduled straight into the agenda rolls to
    the next day's agenda, marked with the day it was first left undone:
    `(27/11)`. A dated line from `gtd.md` comes back from there every day until
-   it is ticked. A calendar event or a routine does not come back.
+   it is ticked. A calendar event or a routine does not come back. Your own
+   open sub-items under a routine roll to the first line of the same routine
+   the next day, matched on the text before a comma, so what was under
+   `Städa, 30m` goes under `Städa, 20m`. When the day has no such line, they
+   roll as lines of their own, as they do from under a calendar event.
 
 **Continuously**
 1. During the day, add new tasks and ideas to the capture sections in `gtd.md`. See below.
@@ -158,8 +162,9 @@ writes nothing.
 
 - Calendar events per day, with booked hours (overlaps counted once) and
   clashes marked.
-- Dated additions (a bare `` `YYYY-MM-DD` ``) on their day. Unchecked ones whose
-  date has passed are listed under an overdue heading at the top.
+- Dated `gtd.md` lines (a bare `` `YYYY-MM-DD` ``) on their day, 📌, with the
+  sub-items that inherit the date and with their parents as structure. Open
+  ones whose date has passed are listed under an overdue heading at the top.
 - Additions that come round weekly or less often (`every_n_days_from` with
   seven days or more between) on their day, marked 🔁.
 - Routines (other recurring additions, date ranges, named sections and the base
@@ -402,6 +407,14 @@ together with everything indented under it:
 | `scripts/move_to_soon.js` | Moves the item to the top of `## Soon` in `gtd.md`. For taking a suggestion out of the inbox. |
 | `scripts/schedule_line.js` | In `gtd.md`: a menu with the latest agenda and the seven days after it. The agenda moves the item into the journal; a day puts that date on the line, and a line in the inbox also moves to the top of Soon. In the journal: the item goes back to the top of Soon, with or without a date. |
 | `scripts/show_week.js` | Writes `hugin-agenda --week` to `_hugin/veckan.md` and opens it. |
+
+A sub-item takes its parents along as structure; they stay where they are.
+Moved into the agenda, it goes under the same parents if the agenda has them
+(a ticked one there is unticked), or arrives with copies of them. Moved back
+from the journal, it goes under its parents in `gtd.md` if they are there,
+otherwise to the top of Soon. An own line rolled from under a `gtd.md` block
+keeps those parents too, and the next agenda merges it into the block
+`gtd.md` gives.
 
 The menu filters as you type, so `th` and Enter picks Thursday. "Other date"
 takes `2026-12-24`, `24/12`, `+10d`, `+3w`, `+2m` or the start of a weekday

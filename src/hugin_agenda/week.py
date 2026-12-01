@@ -6,8 +6,10 @@ that day's agenda will get. Two things are left out on purpose: the weekday
 task lists under `## Week`, which are planning input rather than fixed
 commitments, and checkboxes, since nothing here is meant to be ticked.
 
-Dated additions (a bare date) are listed on their day. Unchecked ones whose
-dates have all passed are collected under an overdue heading at the top. A
+Dated gtd.md lines (a bare date) are listed on their day, 📌, with their
+sub-items that inherit the date and with their parents as structure, as the
+agenda will show them. Open ones whose date has passed are collected under an
+overdue heading at the top. A
 date range is a window rather than a task waiting to be done, so it counts as
 a routine, like everything else from the overlays and the base template:
 routines that fire every day are summarised on one line, the rest are shown in
@@ -22,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Iterable
 
+from .gtd_tree import Node, WeekLine, new_on, overdue_before
 from .overlays import (
     Addition,
     Removal,
@@ -67,7 +70,7 @@ _WIKILINK_RE = re.compile(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]")
 class DayPlan:
     day: date
     events: list[Any]  # agenda.CalendarEvent: title, start, end, all_day
-    dated: list[str]
+    dated: list[WeekLine]  # blocks one after another; depth gives the outline
     routines: list[str]
     recurring: list[str] = field(default_factory=list)  # weekly or rarer
 
@@ -100,14 +103,27 @@ def last_date(addition: Addition) -> date:
     return max(date.fromisoformat(str(d)) for d in addition.rule.raw["dates"])
 
 
-def overdue_additions(additions: list[Addition], start: date) -> list[tuple[date, str]]:
-    """Unchecked dated additions whose dates all lie before `start`, oldest first."""
+def _flat(blocks: list[list[WeekLine]]) -> list[WeekLine]:
+    return [line for block in blocks for line in block]
+
+
+def _single(addition: Addition, day: date) -> WeekLine:
+    return WeekLine(0, _CHECKBOX_RE.sub("", addition.text.strip()), True, day)
+
+
+def overdue_lines(
+    start: date, additions: list[Addition], roots: list[Node] | None = None
+) -> list[WeekLine]:
+    """Open dated lines due before `start`, oldest first. From the gtd.md tree
+    when there is one, with sub-items and parents; else the dated additions."""
+    if roots is not None:
+        return _flat(overdue_before(roots, start))
     out = [
-        (last_date(a), item_text(a.text))
+        _single(a, last_date(a))
         for a in additions
         if is_dated(a) and not a.checked and last_date(a) < start
     ]
-    return sorted(out)
+    return sorted(out, key=lambda line: line.day)
 
 
 def plan_week(
@@ -118,6 +134,7 @@ def plan_week(
     removals: list[Removal],
     override: str | None = None,
     suppress_named: bool = False,
+    roots: list[Node] | None = None,
 ) -> list[DayPlan]:
     base = template_routines(template_lines)
     plans: list[DayPlan] = []
@@ -129,7 +146,11 @@ def plan_week(
             if not (is_dated(a) and a.checked)
         ]
         rems = active_removals(removals, day, override, suppress_named)
-        dated = apply_removals([a.text for a in fired if is_dated(a)], rems)
+        if roots is not None:
+            candidates = _flat(new_on(roots, day))
+        else:
+            candidates = [_single(a, day) for a in fired if is_dated(a)]
+        dated = [w for w in candidates if apply_removals([w.text], rems)]
         rules = [a for a in fired if not is_dated(a)]
         recurring = apply_removals([a.text for a in rules if is_weekly_or_rarer(a)], rems)
         routines = apply_removals(
@@ -139,7 +160,7 @@ def plan_week(
             DayPlan(
                 day=day,
                 events=events_by_day.get(day, []),
-                dated=[item_text(line) for line in dated],
+                dated=dated,
                 routines=list(dict.fromkeys(item_text(line) for line in routines)),
                 recurring=[item_text(line) for line in recurring],
             )
@@ -193,9 +214,18 @@ def _hours_label(hours: float, labels: dict[str, Any]) -> str:
     return labels["booked"].format(hours=text)
 
 
+def _week_line(line: WeekLine, language: str, overdue: bool) -> str:
+    text = item_text(line.text)
+    if line.dated and overdue:
+        text += f" ({_date_label(line.day, language)})"
+    elif line.dated:
+        text = "📌 " + text
+    return "\t" * line.depth + "- " + text
+
+
 def render_week(
     plans: list[DayPlan],
-    overdue: list[tuple[date, str]],
+    overdue: list[WeekLine],
     language: str = "en",
 ) -> str:
     labels = LABELS.get(language, LABELS["en"])
@@ -209,7 +239,7 @@ def render_week(
 
     if overdue:
         out.append(f"**{labels['overdue']}**")
-        out += [f"- {text} ({_date_label(day, language)})" for day, text in overdue]
+        out += [_week_line(line, language, overdue=True) for line in overdue]
         out.append("")
 
     for plan in plans:
@@ -228,7 +258,7 @@ def render_week(
             if i in clash:
                 line += f" ⚠️ {labels['clash']}"
             out.append(line)
-        out += [f"- 📌 {text}" for text in plan.dated]
+        out += [_week_line(line, language, overdue=False) for line in plan.dated]
         out += [f"- 🔁 {text}" for text in plan.recurring]
         if not events and not plan.dated and not plan.recurring:
             out.append("- –")

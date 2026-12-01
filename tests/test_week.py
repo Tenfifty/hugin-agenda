@@ -6,12 +6,13 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
+from hugin_agenda import gtd_tree
 from hugin_agenda.overlays import parse_overlays
 from hugin_agenda.week import (
     booked_hours,
     clashing,
     item_text,
-    overdue_additions,
+    overdue_lines,
     plan_week,
     render_week,
 )
@@ -67,6 +68,7 @@ class WeekTestCase(unittest.TestCase):
         gtd = Path(self.tmp.name) / "gtd.md"
         gtd.write_text(GTD, encoding="utf-8")
         self.additions, self.removals = parse_overlays(gtd, "Tillägg", "Borttagningar")
+        self.roots = gtd_tree.read(gtd, {"Tillägg", "Borttagningar"})
 
 
 class ItemTextTests(unittest.TestCase):
@@ -90,7 +92,7 @@ class CheckedAdditionTests(WeekTestCase):
 
 class PlanWeekTests(WeekTestCase):
     def plans(self):
-        return plan_week(MONDAY, {}, TEMPLATE, self.additions, self.removals)
+        return plan_week(MONDAY, {}, TEMPLATE, self.additions, self.removals, roots=self.roots)
 
     def test_seven_days_from_start(self) -> None:
         plans = self.plans()
@@ -99,7 +101,7 @@ class PlanWeekTests(WeekTestCase):
 
     def test_dated_on_its_day_and_checked_skipped(self) -> None:
         plans = self.plans()
-        self.assertEqual(plans[3].dated, ["Lufta elementen"])
+        self.assertEqual([w.text for w in plans[3].dated], ["Lufta elementen"])
         self.assertEqual(plans[2].dated, [])
 
     def test_routines_follow_rules_and_removals(self) -> None:
@@ -115,10 +117,30 @@ class PlanWeekTests(WeekTestCase):
         self.assertNotIn("Vattna", plans[2].routines)
 
     def test_overdue_lists_only_unchecked_past_items(self) -> None:
-        self.assertEqual(
-            overdue_additions(self.additions, MONDAY),
-            [(date(2026, 9, 30), "Gammal påminnelse")],
+        lines = overdue_lines(MONDAY, self.additions, self.roots)
+        self.assertEqual([(w.day, w.text) for w in lines], [(date(2026, 9, 30), "Gammal påminnelse")])
+        lines = overdue_lines(MONDAY, self.additions)
+        self.assertEqual([(w.day, w.text) for w in lines], [(date(2026, 9, 30), "Gammal påminnelse")])
+
+    def test_sub_items_with_parents(self) -> None:
+        gtd = Path(self.tmp.name) / "nested.md"
+        gtd.write_text(
+            "## Soon\n"
+            "- [ ] Hugin 2.0\n"
+            "\t- [ ] Testa\n"
+            "\t- [ ] Föredrag `2026-10-14`\n"
+            "\t\t- [ ] Utkast\n"
+            "\t\t- [ ] Bilder `2026-10-16`\n"
+            "- [ ] Rapport `2026-10-01`\n"
+            "\t- [ ] Siffror\n",
+            encoding="utf-8",
         )
+        roots = gtd_tree.read(gtd, {"Tillägg"})
+        plans = plan_week(MONDAY, {}, TEMPLATE, [], [], roots=roots)
+        text = render_week(plans, overdue_lines(MONDAY, [], roots), "sv")
+        self.assertIn("**Försenat**\n- Rapport (1/10)\n\t- Siffror\n", text)
+        self.assertIn("**ons 14/10**\n- Hugin 2.0\n\t- 📌 Föredrag\n\t\t- Utkast\n\n", text)
+        self.assertIn("**fre 16/10**\n- Hugin 2.0\n\t- Föredrag\n\t\t- 📌 Bilder\n", text)
 
 
 class EventTests(unittest.TestCase):
@@ -152,8 +174,8 @@ class RenderTests(WeekTestCase):
                 Event("Checkin", at(MONDAY, 10, 30), at(MONDAY, 11, 30)),
             ]
         }
-        plans = plan_week(MONDAY, events, TEMPLATE, self.additions, self.removals)
-        text = render_week(plans, overdue_additions(self.additions, MONDAY), "sv")
+        plans = plan_week(MONDAY, events, TEMPLATE, self.additions, self.removals, roots=self.roots)
+        text = render_week(plans, overdue_lines(MONDAY, self.additions, self.roots), "sv")
         self.assertIn("# Vecka 42 · 12/10–18/10", text)
         self.assertIn("**Försenat**\n- Gammal påminnelse (30/9)", text)
         self.assertIn("**mån 12/10** · 3 h bokat", text)

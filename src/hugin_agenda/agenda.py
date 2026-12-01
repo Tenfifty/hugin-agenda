@@ -50,6 +50,9 @@ class GtdTaskBlock:
     # Rolled over from the previous day: the user's own line, which a removal
     # pattern must not delete, since it would then be gone for good.
     protected: bool = False
+    # Rolled from under a routine: goes under the first line of the routine
+    # with this key (journal.routine_key) in the new agenda, if there is one.
+    anchor: str | None = None
 
 
 @dataclass
@@ -423,9 +426,13 @@ def carried_tasks(
         return []
     routines, dated = generated_texts(cfg, template_file, additions, roots)
     tasks: list[GtdTaskBlock] = []
-    for block in journal.carry_over(previous, routines, dated):
+    for block, anchor in journal.carry_over_anchored(previous, routines, dated):
         sub_items = sum(1 for line in block[1:] if journal.CHECKBOX_RE.match(line))
-        tasks.append(GtdTaskBlock(lines=block, duration_slots=max(1, sub_items), protected=True))
+        tasks.append(
+            GtdTaskBlock(
+                lines=block, duration_slots=max(1, sub_items), protected=True, anchor=anchor
+            )
+        )
     return tasks
 
 
@@ -437,6 +444,30 @@ def due_tasks(roots: list[gtd_tree.Node], target_date: date) -> list[GtdTaskBloc
         sub_items = sum(1 for line in lines[1:] if journal.CHECKBOX_RE.match(line))
         tasks.append(GtdTaskBlock(lines=lines, duration_slots=max(1, sub_items)))
     return tasks
+
+
+def merge_tasks(tasks: list[GtdTaskBlock]) -> list[GtdTaskBlock]:
+    """One block per top line: a rolled block with parents from gtd.md joins
+    the block gtd.md gives for the same parents. Single lines are left as
+    they are."""
+    out: list[GtdTaskBlock] = []
+    by_top: dict[str, GtdTaskBlock] = {}
+    for task in tasks:
+        key = journal.normalize(task.lines[0])
+        base = by_top.get(key)
+        if base is not None and (len(base.lines) > 1 or len(task.lines) > 1):
+            # gtd.md's order wins; the rolled lines go last under their parents.
+            if base.protected and not task.protected:
+                base.lines = journal.merge_blocks(task.lines, base.lines)
+            else:
+                base.lines = journal.merge_blocks(base.lines, task.lines)
+            base.protected = base.protected or task.protected
+            sub_items = sum(1 for line in base.lines[1:] if journal.CHECKBOX_RE.match(line))
+            base.duration_slots = max(1, sub_items)
+            continue
+        by_top.setdefault(key, task)
+        out.append(task)
+    return out
 
 
 def merge_intervals(intervals: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
@@ -551,33 +582,64 @@ def render_agenda(
 
     lines = path.read_text(encoding="utf-8").splitlines()
     replace_header_date(lines, target_date)
-
-    insertion_idx = find_agenda_insertion_index(lines)
-    fixed_blocks, floating_tasks = split_fixed_task_blocks(
-        tasks,
-        target_date,
-        cfg.task_slot_minutes,
-    )
-    busy_blocks = [(block.start, block.end) for block in fixed_blocks]
-    scheduled_tasks = schedule_tasks(
-        cfg,
-        target_date,
-        events,
-        floating_tasks,
-        busy_blocks,
-    )
-    items = build_agenda_items(events, fixed_blocks, scheduled_tasks)
-    tail_idx = insertion_idx
-    if insertion_idx < len(lines) and not lines[insertion_idx].strip():
-        tail_idx += 1
-
     removals = removals or []
-    output_lines = apply_removals(lines[:insertion_idx], removals)
-    for item in items:
-        output_lines.extend(item.lines if item.protected else apply_removals(item.lines, removals))
-    output_lines.extend(apply_removals(lines[tail_idx:], removals))
+
+    def layout(tasks: list[GtdTaskBlock]) -> list[str]:
+        insertion_idx = find_agenda_insertion_index(lines)
+        fixed_blocks, floating_tasks = split_fixed_task_blocks(
+            tasks,
+            target_date,
+            cfg.task_slot_minutes,
+        )
+        busy_blocks = [(block.start, block.end) for block in fixed_blocks]
+        scheduled_tasks = schedule_tasks(
+            cfg,
+            target_date,
+            events,
+            floating_tasks,
+            busy_blocks,
+        )
+        items = build_agenda_items(events, fixed_blocks, scheduled_tasks)
+        tail_idx = insertion_idx
+        if insertion_idx < len(lines) and not lines[insertion_idx].strip():
+            tail_idx += 1
+
+        output_lines = apply_removals(lines[:insertion_idx], removals)
+        for item in items:
+            output_lines.extend(item.lines if item.protected else apply_removals(item.lines, removals))
+        output_lines.extend(apply_removals(lines[tail_idx:], removals))
+        return output_lines
+
+    # Lines rolled from under a routine go under the first line of that
+    # routine; when the day has none, they are tasks like any other.
+    anchored = [t for t in tasks if t.anchor]
+    plain = [t for t in tasks if not t.anchor]
+    keys = {routine_anchor(line) for line in layout(plain)} - {None}
+    output_lines = layout(plain + [t for t in anchored if t.anchor not in keys])
+    for task in anchored:
+        if task.anchor in keys:
+            output_lines = attach_under_routine(output_lines, task.anchor, task.lines)
     output_lines = insert_overlay_warnings(output_lines, overlay_warnings or [])
     return "\n".join(output_lines) + "\n\n"
+
+
+def routine_anchor(line: str) -> str | None:
+    """The routine key of a top-level checkbox line, or None."""
+    match = journal.CHECKBOX_RE.match(line)
+    if not match or match.group(1):
+        return None
+    return journal.routine_key(journal.normalize(line))
+
+
+def attach_under_routine(lines: list[str], key: str, block: list[str]) -> list[str]:
+    """`block` indented one step, last under the first top-level line with routine `key`."""
+    for idx, line in enumerate(lines):
+        if routine_anchor(line) == key:
+            end = idx + 1
+            while end < len(lines) and lines[end][:1] in (" ", "\t") and lines[end].strip():
+                end += 1
+            return lines[:end] + ["\t" + b for b in block] + lines[end:]
+    return lines
 
 
 def render_week_overview(
@@ -594,9 +656,8 @@ def render_week_overview(
         cfg.gtd_path, additions_heading, removals_heading
     )
     # Read-only: what the journal has ticked counts as done, but gtd.md is not touched.
-    mark_ticked_in_journal(
-        read_gtd_tree(cfg), journal.read_entries(cfg.journal_path), additions
-    )
+    roots = read_gtd_tree(cfg)
+    mark_ticked_in_journal(roots, journal.read_entries(cfg.journal_path), additions)
     days = [start + timedelta(days=offset) for offset in range(week_view.WEEK_DAYS)]
     events_by_day = {day: fetch_events(cfg, day, args.calendar) for day in days}
     plans = week_view.plan_week(
@@ -607,10 +668,11 @@ def render_week_overview(
         removals,
         args.override,
         args.no_named_sections,
+        roots,
     )
     text = week_view.render_week(
         plans,
-        week_view.overdue_additions(additions, start),
+        week_view.overdue_lines(start, additions, roots),
         cfg.language,
     )
     lines = insert_overlay_warnings(text.splitlines(), overlay_warnings)
@@ -664,6 +726,7 @@ def main() -> int:
         tasks = carried_tasks(cfg, entries, target_date, template_file, additions, roots)
         tasks += parse_gtd_week_tasks(cfg, target_date)
         tasks += due_tasks(roots, target_date)
+        tasks = merge_tasks(tasks)
         for addition in active_additions(
             additions, target_date, args.override, args.no_named_sections
         ):

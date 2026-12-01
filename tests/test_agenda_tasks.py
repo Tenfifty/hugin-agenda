@@ -9,11 +9,13 @@ from hugin_agenda.agenda import (
     carried_tasks,
     due_tasks,
     mark_ticked_in_journal,
+    merge_tasks,
+    render_agenda,
 )
 from hugin_agenda import gtd_tree
 from hugin_agenda.config import AgendaConfig
 from hugin_agenda.journal import parse_entries
-from hugin_agenda.overlays import parse_overlays
+from hugin_agenda.overlays import Removal, Rule, parse_overlays
 from hugin_agenda.sync_gtd_checkbox import sync_gtd_checkbox_line, tick_lines
 
 GTD = """\
@@ -300,8 +302,81 @@ class TreeCarryTests(TreeBase):
             "\t- [ ] Skriv utkast\n"
             "\t\t- [ ] Egen detalj\n"
         )
+        roots = self.roots()
+        tasks = carried_tasks(cfg, entries, date(2026, 12, 2), template, [], roots)
+        self.assertEqual(
+            [t.lines for t in tasks],
+            [["- [ ] Hugin 2.0", "\t- [ ] Skriv utkast", "\t\t- [ ] Egen detalj (1/12)"]],
+        )
+        merged = merge_tasks(tasks + due_tasks(roots, date(2026, 12, 2)))
+        hugin = [t.lines for t in merged if t.lines[0] == "- [ ] Hugin 2.0"]
+        self.assertEqual(
+            hugin,
+            [[
+                "- [ ] Hugin 2.0",
+                "\t- [ ] Har jag något mer att implementera? (1/12)",
+                "\t\t- [ ] Infodelning?",
+                "\t- [ ] Skriv utkast (1/12)",
+                "\t\t- [ ] Egen detalj (1/12)",
+                "\t- [ ] Färdigställ föredrag",
+            ]],
+        )
+
+    def test_own_sub_item_under_a_routine_rolls_alone(self) -> None:
+        template = self.dir / "agenda_base.md"
+        template.write_text("## <date>\n### Agenda\n- [ ] Städa, 30m\n", encoding="utf-8")
+        cfg = AgendaConfig.from_merged(
+            {"language": "sv", "agenda": {"gtd_path": str(self.gtd), "templates_dir": str(self.dir)}}
+        )
+        entries = parse_entries(
+            "## <2026-12-01 Tue>\n### Agenda\n- [ ] Städa, 30m\n\t- [ ] Diska\n"
+        )
         tasks = carried_tasks(cfg, entries, date(2026, 12, 2), template, [], self.roots())
-        self.assertEqual([t.lines for t in tasks], [["- [ ] Egen detalj (1/12)"]])
+        self.assertEqual([t.lines for t in tasks], [["- [ ] Diska (1/12)"]])
+
+
+class RoutineAnchorTests(unittest.TestCase):
+    """Own sub-items under a routine roll to the first line of the same routine."""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.gtd = self.dir / "gtd.md"
+        self.gtd.write_text("## Soon\n", encoding="utf-8")
+        self.cfg = AgendaConfig.from_merged(
+            {"language": "sv", "agenda": {"gtd_path": str(self.gtd), "templates_dir": str(self.dir)}}
+        )
+        self.entries = parse_entries(
+            "## <2026-12-01 Tue>\n### Agenda\n"
+            "- [x] Stretch\n"
+            "- [ ] Städa, 30m +5m\n"
+            "\t- [x] Mer julpynt\n"
+            "\t- [ ] Diska\n"
+            "\t\t- [ ] Stora kastrullen\n"
+            "- [ ] Eget\n"
+        )
+
+    def render(self, template: str, removals=None) -> str:
+        path = self.dir / "agenda_base.md"
+        path.write_text(template, encoding="utf-8")
+        tasks = carried_tasks(self.cfg, self.entries, date(2026, 12, 2), path, [], [])
+        return render_agenda(self.cfg, date(2026, 12, 2), "base", [], tasks, removals)
+
+    def test_goes_under_the_first_line_whatever_its_duration(self) -> None:
+        text = self.render(
+            "## <date>\n### Agenda\n- [ ] Stretch\n- [ ] Städa, 20m\n- [ ] Städa, 30m\n- [ ] Bastu\n"
+        )
+        self.assertIn(
+            "- [ ] Städa, 20m\n\t- [ ] Diska (1/12)\n\t\t- [ ] Stora kastrullen\n- [ ] Städa, 30m\n",
+            text,
+        )
+        self.assertNotIn("Mer julpynt", text)
+        self.assertIn("- [ ] Eget (1/12)", text)
+
+    def test_without_the_routine_it_rolls_as_a_line_of_its_own(self) -> None:
+        removal = Removal(pattern="Städa, 30m", rule=Rule({}))
+        text = self.render("## <date>\n### Agenda\n- [ ] Stretch\n- [ ] Städa, 30m\n", [removal])
+        self.assertNotIn("Städa", text)
+        self.assertIn("- [ ] Diska (1/12)\n\t- [ ] Stora kastrullen", text)
 
 
 if __name__ == "__main__":

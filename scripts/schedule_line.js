@@ -7,8 +7,13 @@
 //   - a day: the line gets that date and stays where it is (a line in the
 //     inbox also moves to the top of Soon). hugin-agenda shows a dated line
 //     from its date until it is ticked.
-// In the journal the block moves back to the top of Soon in gtd.md, with a
-// date or without one, which is how a line is put off.
+// In the journal the block moves back to gtd.md, with a date or without one,
+// which is how a line is put off: under its parents if gtd.md has them,
+// otherwise to the top of Soon.
+//
+// A sub-item takes its parents along as structure. They stay where they are,
+// and the block goes under the same parents in the agenda if they are there
+// already, or arrives with copies of them.
 //
 // The days start after the latest agenda's date, since that agenda is already
 // written. Type to filter: "to" and Enter picks Thursday. A date is worked out
@@ -107,6 +112,8 @@ module.exports = async ({ app, quickAddApi }) => {
   const block = h.blockAt(lines, cursor.line);
   if (!block) return notify(labels.noLine);
   const moved = h.dedent(lines.slice(block.start, block.end));
+  // The parents of an indented line come along as structure.
+  const path = h.ancestorsOf(lines, block.start).map((i) => h.structureLine(lines[i]));
 
   const journalText = inJournal ? editor.getValue() : await app.vault.read(journalFile);
   const agendaIso = h.latestAgendaDate(journalText);
@@ -121,10 +128,12 @@ module.exports = async ({ app, quickAddApi }) => {
     moved[0] = h.withoutOrigin(moved[0]);
     if (choice !== "soon") moved[0] = h.withDate(moved[0], choice);
     if (h.headingIndex(gtdText.split("\n"), h.SOON_HEADINGS) < 0) return notify(labels.noSoon);
-    await app.vault.process(gtdFile, (text) => h.addToSoon(text, moved) ?? text);
+    const underParent = path.length > 0 && h.insertUnder(gtdText.split("\n"), 0, gtdText.split("\n").length, path, moved) !== null;
+    await app.vault.process(gtdFile, (text) => h.addToGtdUnder(text, path, moved) ?? text);
     replaceLines(editor, block.start, block.end, []);
     editor.setCursor({ line: Math.min(block.start, editor.lastLine()), ch: 0 });
-    return notify(choice === "soon" ? labels.toSoon : labels.dated + choice);
+    const where = underParent ? labels.toParent + path[path.length - 1].replace(/^-\s+\[ \]\s+/, "") : labels.toSoon;
+    return notify(choice === "soon" ? where : `${where}, ${labels.dated.toLowerCase()}${choice}`);
   }
 
   const extra = agendaIso
@@ -135,9 +144,12 @@ module.exports = async ({ app, quickAddApi }) => {
 
   if (choice === "agenda") {
     moved[0] = h.withoutDate(moved[0]);
-    if (h.addToAgenda(journalText, moved) === null) return notify(labels.noAgenda);
+    if (h.addToAgendaUnder(journalText, path, moved) === null) return notify(labels.noAgenda);
     const routines = await loadRoutines(app, h, gtdText);
-    await app.vault.process(journalFile, (text) => h.addToAgenda(text, moved, routines) ?? text);
+    await app.vault.process(
+      journalFile,
+      (text) => h.addToAgendaUnder(text, path, moved, routines) ?? text
+    );
     replaceLines(editor, block.start, block.end, []);
     editor.setCursor({ line: Math.min(block.start, editor.lastLine()), ch: 0 });
     return notify(labels.toAgenda + h.shortLabel(h.parseIso(agendaIso), labels));
