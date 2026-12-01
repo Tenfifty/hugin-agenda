@@ -41,6 +41,10 @@ live in later sections; this is the mental model.
 2. Put a date on any task line in `gtd.md`, in any section, to have it show
    up from that day: ``- [ ] Call the plumber `2026-12-03` ``. Recurring tasks
    go in `## Additions` with a rule (see [Overlays](#overlays-per-day-additions-and-removals)).
+   A date holds for the sub-items under the line too, unless one has a date of
+   its own. A sub-item that is due before its parent (or under a parent with no
+   date) comes with its parents as structure, and the parents' other sub-items
+   stay in `gtd.md` until their date.
 3. With the [scheduling macros](#scheduling-macros), a hotkey on a line sets
    the date from a menu of the coming days or moves the line into the agenda.
 
@@ -207,8 +211,16 @@ dated line is found without its date. In the date-rule overlay sections
 are matched, never a recurring rule, and a line elsewhere wins over them.
 
 A box ticked with the mouse is not synced at once. `hugin-agenda` catches up
-when it builds the next agenda: a dated `gtd.md` line that the journal has
-ticked, on or after its date, is ticked in `gtd.md` and left out.
+when it builds the next agenda: a `gtd.md` line that the journal has ticked,
+on or after its date (its own, its parent's, or for a parent the earliest date
+under it), is ticked in `gtd.md` and left out. When two open lines share a
+text, the tick must also sit under the same parents.
+
+A line with an unticked sub-item in `gtd.md` is never ticked there, by either
+path: the sub-items that were not brought into the agenda are still to do. A
+parent ticked in the journal under those conditions stops coming back by
+itself and shows only as the parent of something due; it is ticked in
+`gtd.md` once nothing is open under it.
 
 For Obsidian, `scripts/toggle_todo_sync_gtd.js` can be used as a QuickAdd user
 script. Bind that QuickAdd choice to `Ctrl+Shift+Enter` in place of

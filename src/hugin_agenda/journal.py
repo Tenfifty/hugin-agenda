@@ -107,6 +107,25 @@ def ticked(entries: list[Entry]) -> list[tuple[date, str]]:
     return out
 
 
+def ticked_paths(entries: list[Entry]) -> list[tuple[date, tuple[str, ...]]]:
+    """Every ticked agenda line as (entry day, normalized texts from its
+    top-level line down to it), so a sub-item can be told from another with
+    the same text."""
+    out: list[tuple[date, tuple[str, ...]]] = []
+
+    def visit(node: "Node", above: tuple[str, ...]) -> None:
+        path = above + (normalize(node.line),)
+        if node.checked:
+            out.append((entry.day, path))
+        for child in node.children:
+            visit(child, path)
+
+    for entry in entries:
+        for root in _tree(agenda_lines(entry)):
+            visit(root, ())
+    return out
+
+
 def _indent(line: str) -> int:
     lead = line[: len(line) - len(line.lstrip(" \t"))]
     return len(lead.replace("\t", "    "))
@@ -185,23 +204,28 @@ def carry_over(entry: Entry, routines: set[str], dated: set[str]) -> list[list[s
     in it is unticked. Under a line the agenda generated, the user's open
     sub-items roll as lines of their own. A rolled line gets the day it was
     first left undone, as `(27/11)`, and keeps it on later days; a time the
-    user put on it is dropped, since it belonged to that day.
+    user put on it is dropped, since it belonged to that day. A generated
+    sub-item under a generated line (a dated gtd.md block) does not roll
+    either; the user's own lines anywhere under it do.
     """
     blocks: list[list[str]] = []
+
+    def visit(node: Node) -> None:
+        if is_generated(node.line, routines, dated):
+            for child in node.children:
+                if child.checked is not None:
+                    visit(child)
+            return
+        if not node.is_open():
+            return
+        prefix = node.line[: len(node.line) - len(node.line.lstrip(" \t"))]
+        lines = _open_lines(node, prefix)
+        lines[0] = with_origin(OWN_TIME_MARKER_RE.sub("", lines[0]), entry.day)
+        blocks.append(lines)
+
     for root in _tree(agenda_lines(entry)):
-        if root.checked is None:
-            continue
-        if is_generated(root.line, routines, dated):
-            candidates = [c for c in root.children if c.checked is not None]
-        else:
-            candidates = [root]
-        for node in candidates:
-            if not node.is_open():
-                continue
-            prefix = node.line[: len(node.line) - len(node.line.lstrip(" \t"))]
-            lines = _open_lines(node, prefix)
-            lines[0] = with_origin(OWN_TIME_MARKER_RE.sub("", lines[0]), entry.day)
-            blocks.append(lines)
+        if root.checked is not None:
+            visit(root)
     return blocks
 
 

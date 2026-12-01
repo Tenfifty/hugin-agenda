@@ -11,7 +11,7 @@ from pathlib import Path
 from hugin import gws
 
 from .config import AgendaConfig, load_config
-from . import journal
+from . import gtd_tree, journal
 from . import week as week_view
 from .overlays import (
     Addition,
@@ -20,7 +20,6 @@ from .overlays import (
     active_additions,
     active_removals,
     apply_removals,
-    due_date,
     is_dated,
     list_section_names,
     parse_overlays_with_warnings,
@@ -358,40 +357,56 @@ def gtd_week_lines(cfg: AgendaConfig) -> list[str]:
     return out
 
 
+def overlay_headings(cfg: AgendaConfig) -> set[str]:
+    additions_heading, removals_heading = cfg.resolved_overlay_headings()
+    return {additions_heading, removals_heading, "Additions", "Removals", "Tillägg", "Borttagningar"}
+
+
+def read_gtd_tree(cfg: AgendaConfig) -> list[gtd_tree.Node]:
+    return gtd_tree.read(cfg.gtd_path, overlay_headings(cfg))
+
+
 def mark_ticked_in_journal(
-    additions: list[Addition], entries: list[journal.Entry]
+    roots: list[gtd_tree.Node],
+    entries: list[journal.Entry],
+    additions: list[Addition] | None = None,
 ) -> dict[int, str]:
-    """Mark dated additions done when the journal has them ticked.
+    """Close the gtd.md lines the journal has ticked.
 
     A line ticked in the journal with a mouse click is never synced to
     gtd.md, and would come back the next day. Only a tick on or after the
     line's date counts, so an old tick of the same text does not close a new
-    date. Returns the gtd.md lines to tick: line number -> normalized text.
+    date, and a line is closed only once nothing is open under it in gtd.md
+    (see gtd_tree.apply_journal_ticks). Dated `additions` are marked done to
+    match, for the week view. Returns the gtd.md lines to tick: line number ->
+    normalized text.
     """
-    done = journal.ticked(entries)
-    to_tick: dict[int, str] = {}
-    for addition in additions:
-        if not is_dated(addition) or addition.checked:
-            continue
-        first = min(addition.rule.raw["dates"])
-        text = journal.normalize(addition.text)
-        if any(day >= first and ticked_text == text for day, ticked_text in done):
-            addition.checked = True
-            if addition.line_number is not None:
-                to_tick[addition.line_number] = text
+    to_tick = gtd_tree.apply_journal_ticks(roots, journal.ticked_paths(entries))
+    if additions:
+        done = {
+            n.line_number
+            for root in roots
+            for n in root.walk()
+            if n.checked or n.held
+        }
+        for addition in additions:
+            if is_dated(addition) and addition.line_number in done:
+                addition.checked = True
     return to_tick
 
 
 def generated_texts(
-    cfg: AgendaConfig, template_file: Path, additions: list[Addition]
+    cfg: AgendaConfig,
+    template_file: Path,
+    additions: list[Addition],
+    roots: list[gtd_tree.Node],
 ) -> tuple[set[str], set[str]]:
-    """Normalized texts of the lines the agenda writes itself: (routines, dated)."""
+    """Normalized texts of the lines the agenda writes itself: (routines, from gtd.md)."""
     template_lines = template_file.read_text(encoding="utf-8").splitlines()
     routine_lines = week_view.template_routines(template_lines) + gtd_week_lines(cfg)
     routine_lines += [a.text for a in additions if not is_dated(a)]
     routines = {journal.normalize(line) for line in routine_lines}
-    dated = {journal.normalize(a.text) for a in additions if is_dated(a)}
-    return routines, dated
+    return routines, gtd_tree.generated_texts(roots)
 
 
 def carried_tasks(
@@ -400,12 +415,13 @@ def carried_tasks(
     target_date: date,
     template_file: Path,
     additions: list[Addition],
+    roots: list[gtd_tree.Node],
 ) -> list[GtdTaskBlock]:
     """The user's own unticked lines from the previous agenda, rolled to this one."""
     previous = journal.previous_entry(entries, target_date)
     if previous is None:
         return []
-    routines, dated = generated_texts(cfg, template_file, additions)
+    routines, dated = generated_texts(cfg, template_file, additions, roots)
     tasks: list[GtdTaskBlock] = []
     for block in journal.carry_over(previous, routines, dated):
         sub_items = sum(1 for line in block[1:] if journal.CHECKBOX_RE.match(line))
@@ -413,15 +429,13 @@ def carried_tasks(
     return tasks
 
 
-def due_tasks(additions: list[Addition], target_date: date) -> list[GtdTaskBlock]:
-    """Dated gtd.md lines that are due: on their date, and every day after until ticked."""
-    due = [(due_date(a, target_date), a) for a in additions]
+def due_tasks(roots: list[gtd_tree.Node], target_date: date) -> list[GtdTaskBlock]:
+    """Dated gtd.md lines that are due, from their date until ticked, with their
+    due sub-items and with their parents as structure."""
     tasks: list[GtdTaskBlock] = []
-    for since, addition in sorted(
-        ((d, a) for d, a in due if d is not None), key=lambda pair: pair[0]
-    ):
-        text = addition.text if since == target_date else journal.with_origin(addition.text, since)
-        tasks.append(GtdTaskBlock(lines=[text], duration_slots=1))
+    for _, lines in gtd_tree.due_blocks(roots, target_date):
+        sub_items = sum(1 for line in lines[1:] if journal.CHECKBOX_RE.match(line))
+        tasks.append(GtdTaskBlock(lines=lines, duration_slots=max(1, sub_items)))
     return tasks
 
 
@@ -580,7 +594,9 @@ def render_week_overview(
         cfg.gtd_path, additions_heading, removals_heading
     )
     # Read-only: what the journal has ticked counts as done, but gtd.md is not touched.
-    mark_ticked_in_journal(additions, journal.read_entries(cfg.journal_path))
+    mark_ticked_in_journal(
+        read_gtd_tree(cfg), journal.read_entries(cfg.journal_path), additions
+    )
     days = [start + timedelta(days=offset) for offset in range(week_view.WEEK_DAYS)]
     events_by_day = {day: fetch_events(cfg, day, args.calendar) for day in days}
     plans = week_view.plan_week(
@@ -637,16 +653,17 @@ def main() -> int:
             cfg.gtd_path, additions_heading, removals_heading
         )
         entries = journal.read_entries(cfg.journal_path)
-        to_tick = mark_ticked_in_journal(additions, entries)
+        roots = read_gtd_tree(cfg)
+        to_tick = mark_ticked_in_journal(roots, entries, additions)
         if to_tick and cfg.gtd_path:
             ticked = tick_lines(cfg.gtd_path, to_tick)
             print(
-                f"Ticked {len(ticked)} dated line(s) in gtd.md that the journal had done.",
+                f"Ticked {len(ticked)} line(s) in gtd.md that the journal had done.",
                 file=sys.stderr,
             )
-        tasks = carried_tasks(cfg, entries, target_date, template_file, additions)
+        tasks = carried_tasks(cfg, entries, target_date, template_file, additions, roots)
         tasks += parse_gtd_week_tasks(cfg, target_date)
-        tasks += due_tasks(additions, target_date)
+        tasks += due_tasks(roots, target_date)
         for addition in active_additions(
             additions, target_date, args.override, args.no_named_sections
         ):

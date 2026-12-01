@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import AgendaConfig, load_config
+from .gtd_tree import open_children
 from .journal import ISO_DATE_TOKEN_RE, normalize
 
 
@@ -135,6 +136,10 @@ def sync_gtd_checkbox_line(
         return SyncResult(matched=len(indexes), changed=0, status="ambiguous")
 
     idx = indexes[0]
+    if target.checked and not parse_checkbox_line(lines[idx]).checked and open_children(lines, idx):
+        # Its sub-items in gtd.md are not all done, whether or not they were
+        # brought into the agenda: the line stays open there.
+        return SyncResult(matched=1, changed=0, status="open-children")
     updated = _replace_checkbox_state(lines[idx], target.checked)
     if updated == lines[idx]:
         return SyncResult(matched=1, changed=0, status="already-synced")
@@ -195,6 +200,13 @@ def main() -> int:
         print("[dry-run] Would sync 1 GTD checkbox.")
     elif result.status == "updated":
         print("Synced 1 GTD checkbox.")
+    elif result.status == "open-children":
+        print(
+            "Inte avbockad i gtd.md: den har öppna underpunkter där."
+            if cfg.language == "sv"
+            else "Not ticked in gtd.md: it has open sub-items there.",
+            file=sys.stderr,
+        )
     elif result.status == "already-synced":
         print("GTD checkbox already had that state.")
     elif result.status == "ambiguous":

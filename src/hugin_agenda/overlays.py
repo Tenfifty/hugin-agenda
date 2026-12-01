@@ -393,7 +393,8 @@ def _parse_with_inline_rule(
             dated = _dated_line(line, line_number)
             if dated is not None:
                 return dated
-            if _CHECKBOX_ITEM_RE.match(line):
+            # An indented line is a sub-item of the line above, not an addition.
+            if _CHECKBOX_ITEM_RE.match(line) and not line[:1].isspace():
                 _warn(
                     warnings,
                     line_number,
