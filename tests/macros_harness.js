@@ -475,6 +475,57 @@ const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
   await schedule({ app: t.app, quickAddApi: answers("soon") });
   assert.strictEqual(t.files["gtd.md"].split("\n")[6], "- [ ] Designa");
 
+  // Tidssatt senare: a block dated there stays and that section is sorted on its own.
+  const LATER = [
+    "## Tidssatt",
+    "- [ ] Snart `2026-12-08`",
+    "## Soon",
+    "- [ ] Robin",
+    "## Tidssatt senare",
+    "- [ ] Resa `2027-01-02`",
+    "- [ ] Skatt `2027-01-07`",
+    "- [ ] Torrboll",
+    "\t- [ ] Kolla `2027-02-20`",
+    "## Later",
+  ].join("\n");
+  t = makeApp({ "gtd.md": LATER, "journal/journal.md": JOURNAL }, "gtd.md", 5);
+  await schedule({ app: t.app, quickAddApi: answers("custom", "2027-03-01") });
+  assert.deepStrictEqual(t.editor.getValue().split("\n").slice(4, 10), [
+    "## Tidssatt senare",
+    "- [ ] Skatt `2027-01-07`",
+    "- [ ] Torrboll",
+    "\t- [ ] Kolla `2027-02-20`",
+    "- [ ] Resa `2027-03-01`",
+    "## Later",
+  ]);
+  // Even a near date stays there; only an undated block leaves, for Soon.
+  t = makeApp({ "gtd.md": LATER, "journal/journal.md": JOURNAL }, "gtd.md", 8);
+  await schedule({ app: t.app, quickAddApi: answers("2026-12-01") });
+  assert.deepStrictEqual(t.editor.getValue().split("\n").slice(4, 9), [
+    "## Tidssatt senare",
+    "- [ ] Torrboll",
+    "\t- [ ] Kolla `2026-12-01`",
+    "- [ ] Resa `2027-01-02`",
+    "- [ ] Skatt `2027-01-07`",
+  ]);
+  t = makeApp({ "gtd.md": LATER, "journal/journal.md": JOURNAL }, "gtd.md", 8);
+  await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  assert.deepStrictEqual(t.editor.getValue().split("\n").slice(2, 6), [
+    "## Soon",
+    "- [ ] Torrboll",
+    "- [ ] Robin",
+    "## Tidssatt senare",
+  ]);
+  // A dated line from elsewhere goes to plain Tidssatt, whatever its date.
+  t = makeApp({ "gtd.md": LATER, "journal/journal.md": JOURNAL }, "gtd.md", 3);
+  await schedule({ app: t.app, quickAddApi: answers("custom", "2027-06-01") });
+  assert.deepStrictEqual(t.editor.getValue().split("\n").slice(0, 4), [
+    "## Tidssatt",
+    "- [ ] Snart `2026-12-08`",
+    "- [ ] Robin `2027-06-01`",
+    "## Soon",
+  ]);
+
   // Calendar refresh: what the agenda lacks goes where its time says.
   const h = require(path.join(SCRIPTS, "gtd_lines.js"));
   const DAY = [

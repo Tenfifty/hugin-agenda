@@ -426,6 +426,11 @@ the top of Soon once no unticked line in it has a date. Then it sorts the
 section. Lines dated by hand elsewhere stay where they are until a macro
 touches them, and the inbox and the overlay sections are never rearranged.
 
+`## Tidssatt senare` (`## Scheduled later`) is for dated blocks far ahead,
+kept apart by hand. A dated block there stays there, whatever its date, and the
+macros sort that section on its own; a block with no open date left goes to
+the top of Soon. A line dated elsewhere goes to plain Tidssatt, never here.
+
 The menu filters as you type, so `th` and Enter picks Thursday. "Other date"
 takes `2026-12-24`, `24/12`, `+10d`, `+3w`, `+2m` or the start of a weekday
 name. The date is worked out when the key is pressed.

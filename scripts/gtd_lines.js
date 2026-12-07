@@ -14,6 +14,9 @@ const OVERLAY_HEADINGS = ["Tillägg", "Additions"];
 const FIXED_HEADINGS = [...INBOX_HEADINGS, ...OVERLAY_HEADINGS, "Borttagningar", "Removals"];
 // Every top-level block with a date somewhere in it, sorted by its earliest date.
 const SCHEDULED_HEADINGS = ["Tidssatt", "Scheduled"];
+// Dated blocks the user keeps apart, far ahead. The macros never move a block
+// from here to Tidssatt; they sort this section on its own.
+const LATER_SCHEDULED_HEADINGS = ["Tidssatt senare", "Scheduled later"];
 // The agenda templates, as hugin-agenda names them: agenda_<name>.md.
 const TEMPLATE_NAME = /^agenda_.+\.md$/;
 
@@ -437,6 +440,8 @@ function isDated(blockLines) {
 //     created directly above ## Soon when it is missing;
 //   - a block in that section with no date left on an unticked line moves to
 //     the top of Soon;
+//   - a dated block in ## Tidssatt senare (## Scheduled later) stays there,
+//     and that section is the one sorted;
 //   - the section is sorted, stable, so blocks on the same day keep their
 //     order and the block that was moved or re-dated comes last of its day.
 // Blocks in the inbox and in the overlay sections are left alone. Returns
@@ -454,7 +459,6 @@ function settle(lines, at) {
   const text = (i) => (i < 0 ? `## ${LABELS[language(lines.join("\n"))].scheduledHeading}` : lines[i]);
   let order = lines.map((_, i) => i);
   const view = () => order.map(text);
-  const scheduledAt = () => headingIndex(view(), SCHEDULED_HEADINGS);
 
   const startSec = sectionStart(lines, top);
   // Blank lines after the block stay where they are.
@@ -462,7 +466,11 @@ function settle(lines, at) {
   while (end > top + 1 && !lines[end - 1].trim()) end -= 1;
   const block = order.slice(top, end);
   const dated = isDated(block.map(text));
-  const inScheduled = SCHEDULED_HEADINGS.includes(section);
+  const inLater = LATER_SCHEDULED_HEADINGS.includes(section);
+  const inScheduled = inLater || SCHEDULED_HEADINGS.includes(section);
+  // The section the block lives in when dated: the one it is in, if dated.
+  const home = inLater ? LATER_SCHEDULED_HEADINGS : SCHEDULED_HEADINGS;
+  const scheduledAt = () => headingIndex(view(), home);
 
   if (!dated && !inScheduled) return identity;
   if (!dated && headingIndex(lines, SOON_HEADINGS) < 0) return identity;
@@ -667,6 +675,7 @@ module.exports = {
   SOON_HEADINGS,
   INBOX_HEADINGS,
   SCHEDULED_HEADINGS,
+  LATER_SCHEDULED_HEADINGS,
   TEMPLATE_NAME,
   LABELS,
   language,
