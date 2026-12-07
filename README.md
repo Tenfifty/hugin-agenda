@@ -404,8 +404,8 @@ together with everything indented under it:
 
 | Script | What it does |
 |---|---|
-| `scripts/move_to_soon.js` | Moves the item to the top of `## Soon` in `gtd.md`. For taking a suggestion out of the inbox. |
-| `scripts/schedule_line.js` | In `gtd.md`: a menu with the latest agenda and the seven days after it. The agenda moves the item into the journal; a day puts that date on the line, and a line in the inbox also moves to the top of Soon. In the journal: the item goes back to the top of Soon, with or without a date. |
+| `scripts/move_to_soon.js` | Moves the item to the top of `## Soon` in `gtd.md`, or into `## Tidssatt` if it has a date. For taking a suggestion out of the inbox. |
+| `scripts/schedule_line.js` | In `gtd.md`: a menu with the latest agenda and the seven days after it. The agenda moves the item into the journal; a day puts that date on the line and moves its top-level block into `## Tidssatt`. In the journal: the item goes back to `gtd.md`, to Tidssatt with a date or the top of Soon without. |
 | `scripts/show_week.js` | Writes `hugin-agenda --week` to `_hugin/veckan.md` and opens it. |
 
 A sub-item takes its parents along as structure; they stay where they are.
@@ -415,6 +415,15 @@ from the journal, it goes under its parents in `gtd.md` if they are there,
 otherwise to the top of Soon. An own line rolled from under a `gtd.md` block
 keeps those parents too, and the next agenda merges it into the block
 `gtd.md` gives.
+
+`## Tidssatt` (`## Scheduled` in English) sits directly above `## Soon` and
+holds every top-level block with an unticked dated line, sorted by the
+earliest such date; one dated sub-item is enough to bring its whole block.
+Each time a macro dates, moves or undates a block it puts that block in its
+place: into the section (created when missing) last among its day, or back to
+the top of Soon once no unticked line in it has a date. Then it sorts the
+section. Lines dated by hand elsewhere stay where they are until a macro
+touches them, and the inbox and the overlay sections are never rearranged.
 
 The menu filters as you type, so `th` and Enter picks Thursday. "Other date"
 takes `2026-12-24`, `24/12`, `+10d`, `+3w`, `+2m` or the start of a weekday

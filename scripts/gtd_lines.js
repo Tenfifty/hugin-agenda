@@ -9,6 +9,11 @@ const JOURNAL_PATH = "journal/journal.md";
 const SOON_HEADINGS = ["Soon"];
 const INBOX_HEADINGS = ["Inkorg", "Inbox"];
 const OVERLAY_HEADINGS = ["Tillägg", "Additions"];
+// Sections whose lines stay put: the inbox is the user's to sort, and the
+// overlay sections hold rules for hugin-agenda.
+const FIXED_HEADINGS = [...INBOX_HEADINGS, ...OVERLAY_HEADINGS, "Borttagningar", "Removals"];
+// Every top-level block with a date somewhere in it, sorted by its earliest date.
+const SCHEDULED_HEADINGS = ["Tidssatt", "Scheduled"];
 // The agenda templates, as hugin-agenda names them: agenda_<name>.md.
 const TEMPLATE_NAME = /^agenda_.+\.md$/;
 
@@ -43,8 +48,10 @@ const LABELS = {
     badDate: "Förstod inte datumet: ",
     toAgenda: "Flyttad till agendan ",
     toSoon: "Flyttad överst i Soon",
+    toScheduled: "Flyttad till Tidssatt",
     toParent: "Flyttad tillbaka under ",
     dated: "Datum satt: ",
+    scheduledHeading: "Tidssatt",
   },
   en: {
     days: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
@@ -62,8 +69,10 @@ const LABELS = {
     badDate: "Could not read the date: ",
     toAgenda: "Moved to the agenda ",
     toSoon: "Moved to the top of Soon",
+    toScheduled: "Moved to Scheduled",
     toParent: "Moved back under ",
     dated: "Date set: ",
+    scheduledHeading: "Scheduled",
   },
 };
 
@@ -343,14 +352,163 @@ function addToAgendaUnder(journalText, path, blockLines, routines = new Set()) {
 }
 
 // gtd.md text with the block back under its parents if gtd.md has the top
-// one, otherwise first under ## Soon. Null when there is no Soon either.
+// one, otherwise first under ## Soon, and then settled (see settle). Null when
+// there is no Soon either.
 function addToGtdUnder(text, path, blockLines) {
+  let lines = text.split("\n");
+  let top = -1;
   if (path.length) {
-    const lines = text.split("\n");
     const merged = insertUnder(lines, 0, lines.length, path, blockLines);
-    if (merged) return merged.join("\n");
+    if (merged) {
+      lines = merged;
+      top = lines.findIndex((line) => widthOf(line) === 0 && LIST_ITEM.test(line) && normalize(line) === normalize(path[0]));
+    }
   }
-  return addToSoon(text, blockLines);
+  if (top < 0) {
+    const soon = addToSoon(lines.join("\n"), blockLines);
+    if (soon === null) return null;
+    lines = soon.split("\n");
+    top = headingIndex(lines, SOON_HEADINGS) + 1;
+  }
+  return settle(lines, top).lines.join("\n");
+}
+
+// The `##` heading line the line at `index` stands under, or -1.
+function sectionStart(lines, index) {
+  for (let i = index; i >= 0; i -= 1) if (/^##\s/.test(lines[i])) return i;
+  return -1;
+}
+
+// The end (exclusive) of the section whose heading is at `start`: the next
+// heading of level 1 or 2.
+function sectionEnd(lines, start) {
+  let end = start + 1;
+  while (end < lines.length && !/^#{1,2}\s/.test(lines[end])) end += 1;
+  return end;
+}
+
+// The block of a top-level item: everything up to the next top-level item or
+// heading, so text and blank lines between items go with the item above.
+function topBlockEnd(lines, start, limit) {
+  let end = start + 1;
+  while (end < limit && !(widthOf(lines[end]) === 0 && LIST_ITEM.test(lines[end])) && !/^#/.test(lines[end])) end += 1;
+  return end;
+}
+
+// The dates on the block's checkbox lines, sorted: { open, all }.
+function blockDates(blockLines) {
+  const open = [];
+  const all = [];
+  for (const line of blockLines) {
+    if (!CHECKBOX.test(line)) continue;
+    const dates = (line.match(/`\d{4}-\d{2}-\d{2}`/g) || []).map((d) => d.slice(1, -1));
+    all.push(...dates);
+    if (/^[ \t]*-\s+\[ \]/.test(line)) open.push(...dates);
+  }
+  return { open: open.sort(), all: all.sort() };
+}
+
+// The sort key of a block: its earliest date on an unticked line, else on any
+// line, else none ("~", after every date).
+function blockKey(blockLines) {
+  const { open, all } = blockDates(blockLines);
+  return open[0] ?? all[0] ?? "~";
+}
+
+// Whether the block has something left to do on a date: an unticked dated line.
+function isDated(blockLines) {
+  return blockDates(blockLines).open.length > 0;
+}
+
+// Rearranges gtd.md lines around the top-level block that the line at `at`
+// belongs to, so that the dated blocks live in ## Tidssatt (## Scheduled),
+// sorted by their earliest date:
+//   - a block with a date outside that section moves there; the section is
+//     created directly above ## Soon when it is missing;
+//   - a block in that section with no date left on an unticked line moves to
+//     the top of Soon;
+//   - the section is sorted, stable, so blocks on the same day keep their
+//     order and the block that was moved or re-dated comes last of its day.
+// Blocks in the inbox and in the overlay sections are left alone. Returns
+// { lines, from }, where from[i] is the index in `lines` of new line i, or -1
+// for a line that was added (the heading).
+function settle(lines, at) {
+  const identity = { lines, from: lines.map((_, i) => i) };
+  if (at < 0 || at >= lines.length || !LIST_ITEM.test(lines[at])) return identity;
+  const top = widthOf(lines[at]) === 0 ? at : ancestorsOf(lines, at)[0];
+  if (top === undefined || widthOf(lines[top]) !== 0) return identity;
+  const section = sectionOf(lines, top);
+  if (FIXED_HEADINGS.includes(section)) return identity;
+
+  // Work on indexes, so the caller can follow a line to where it went.
+  const text = (i) => (i < 0 ? `## ${LABELS[language(lines.join("\n"))].scheduledHeading}` : lines[i]);
+  let order = lines.map((_, i) => i);
+  const view = () => order.map(text);
+  const scheduledAt = () => headingIndex(view(), SCHEDULED_HEADINGS);
+
+  const startSec = sectionStart(lines, top);
+  // Blank lines after the block stay where they are.
+  let end = topBlockEnd(lines, top, startSec < 0 ? lines.length : sectionEnd(lines, startSec));
+  while (end > top + 1 && !lines[end - 1].trim()) end -= 1;
+  const block = order.slice(top, end);
+  const dated = isDated(block.map(text));
+  const inScheduled = SCHEDULED_HEADINGS.includes(section);
+
+  if (!dated && !inScheduled) return identity;
+  if (!dated && headingIndex(lines, SOON_HEADINGS) < 0) return identity;
+  order = [...order.slice(0, top), ...order.slice(end)];
+  if (dated) {
+    // Last in the section, so the sort puts it after the blocks of its day.
+    let heading = scheduledAt();
+    if (heading < 0) {
+      const soon = headingIndex(view(), SOON_HEADINGS);
+      heading = soon >= 0 ? soon : order.length;
+      order.splice(heading, 0, -1);
+    }
+    const current = view();
+    let at = sectionEnd(current, heading);
+    while (at > heading + 1 && !current[at - 1].trim()) at -= 1;
+    order.splice(at, 0, ...block);
+  } else {
+    order.splice(headingIndex(view(), SOON_HEADINGS) + 1, 0, ...block);
+  }
+
+  const heading = scheduledAt();
+  const lines2 = view();
+  const limit = sectionEnd(lines2, heading);
+  let first = heading + 1;
+  while (first < limit && !(widthOf(lines2[first]) === 0 && LIST_ITEM.test(lines2[first]))) first += 1;
+  // Blank lines at the end of the section stay at its end.
+  let last = limit;
+  while (last > first && !lines2[last - 1].trim()) last -= 1;
+  const blocks = [];
+  for (let i = first; i < last; ) {
+    const stop = topBlockEnd(lines2, i, last);
+    blocks.push({ key: blockKey(lines2.slice(i, stop)), part: order.slice(i, stop) });
+    i = stop;
+  }
+  blocks.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  order = [...order.slice(0, first), ...blocks.flatMap((b) => b.part), ...order.slice(last)];
+  return { lines: view(), from: order };
+}
+
+// The span that differs between two versions of a file's lines:
+// { start, oldEnd, newEnd }, so that old[start, oldEnd) became new[start, newEnd).
+function changedRange(oldLines, newLines) {
+  let start = 0;
+  while (start < oldLines.length && start < newLines.length && oldLines[start] === newLines[start]) start += 1;
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  return { start, oldEnd, newEnd };
+}
+
+// Where old line `old` is in a settled result, or -1.
+function followLine(from, old) {
+  return from.indexOf(old);
 }
 
 function parseIso(iso) {
@@ -412,6 +570,7 @@ module.exports = {
   JOURNAL_PATH,
   SOON_HEADINGS,
   INBOX_HEADINGS,
+  SCHEDULED_HEADINGS,
   TEMPLATE_NAME,
   LABELS,
   language,
@@ -421,6 +580,10 @@ module.exports = {
   insertUnder,
   addToAgendaUnder,
   addToGtdUnder,
+  settle,
+  followLine,
+  changedRange,
+  isDated,
   dedent,
   headingIndex,
   sectionOf,

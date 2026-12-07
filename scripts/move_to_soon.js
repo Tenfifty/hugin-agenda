@@ -1,6 +1,8 @@
 // QuickAdd macro: move the list item under the cursor, with its sub-items, to
 // the top of "## Soon" in gtd.md. Meant for accepting a line from the inbox,
-// but works from any section. Pure Obsidian API, so it also runs on mobile.
+// but works from any section. A block with a date in it goes to "## Tidssatt"
+// instead, in date order (see settle in gtd_lines.js). Pure Obsidian API, so
+// it also runs on mobile.
 //
 // Install: symlink this file and gtd_lines.js into the QuickAdd scripts
 // folder, make a Macro choice that runs it, and bind a hotkey.
@@ -37,6 +39,20 @@ function replaceLines(editor, start, end, replacement) {
   }
 }
 
+// Make the editor hold `newLines`, rewriting only the lines that changed, so
+// the rest of the buffer and the undo history stay as they are.
+function applyLines(h, editor, oldLines, newLines) {
+  const { start, oldEnd, newEnd } = h.changedRange(oldLines, newLines);
+  if (start === oldEnd && start === newEnd) return;
+  replaceLines(editor, start, oldEnd, newLines.slice(start, newEnd));
+}
+
+// Put the cursor on what was line `old` before a settle, or near it.
+function placeCursor(h, editor, settled, old) {
+  const at = h.followLine(settled.from, old);
+  editor.setCursor({ line: Math.max(0, Math.min(at < 0 ? old : at, editor.lastLine())), ch: 0 });
+}
+
 module.exports = async ({ app }) => {
   const h = await loadHelpers(app);
   const editor = app.workspace.activeEditor?.editor;
@@ -57,13 +73,9 @@ module.exports = async ({ app }) => {
   const target = h.headingIndex(rest, h.SOON_HEADINGS);
   const result = [...rest.slice(0, target + 1), ...moved, ...rest.slice(target + 1)];
 
-  // Rewrite only the span between the heading and the block, so the rest of
-  // the buffer and the undo history stay as they are.
-  const first = Math.min(block.start, soonAt + 1);
-  const lastExclusive = Math.max(block.end, soonAt + 1);
-  replaceLines(editor, first, lastExclusive, result.slice(first, lastExclusive));
+  const settled = h.settle(result, target + 1);
+  applyLines(h, editor, lines, settled.lines);
   // Leave the cursor on the line that followed the block, to walk the inbox.
-  const next = soonAt < block.start ? block.end : block.start;
-  editor.setCursor({ line: Math.min(next, editor.lastLine()), ch: 0 });
-  notify(labels.toSoon);
+  placeCursor(h, editor, settled, soonAt < block.start ? block.end : block.start);
+  notify(h.isDated(moved) ? labels.toScheduled : labels.toSoon);
 };

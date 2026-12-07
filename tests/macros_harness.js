@@ -232,27 +232,149 @@ const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
     "- [ ] Stretch",
   ]);
 
-  // A day from the inbox: dated and moved to the top of Soon.
+  // A day from the inbox: dated, and into a new ## Tidssatt right above Soon.
+  // The cursor stays in the inbox, on the line that followed.
   t = makeApp({ "gtd.md": GTD, "journal/journal.md": JOURNAL }, "gtd.md", 4);
   await schedule({ app: t.app, quickAddApi: answers("2026-12-03") });
   lines = t.editor.getValue().split("\n");
-  assert.strictEqual(lines[5], "- [ ] Fråga Kim om budget [[summary-1|möte 19/11]] `2026-12-03`");
-  assert.strictEqual(lines[4], "## Soon");
+  assert.deepStrictEqual(lines.slice(3, 8), [
+    "\t- [ ] Kapitel 1",
+    "## Tidssatt",
+    "- [ ] Fråga Kim om budget [[summary-1|möte 19/11]] `2026-12-03`",
+    "## Soon",
+    "- [ ] Kontakta Robin",
+  ]);
   assert.strictEqual(t.files["journal/journal.md"], JOURNAL);
+  t = makeApp({ "gtd.md": GTD, "journal/journal.md": JOURNAL }, "gtd.md", 2);
+  await schedule({ app: t.app, quickAddApi: answers("2026-12-03") });
+  lines = t.editor.getValue().split("\n");
+  assert.strictEqual(lines[t.editor.getCursor().line], "- [ ] Fråga Kim om budget [[summary-1|möte 19/11]]");
+  assert.strictEqual(lines[t.editor.getCursor().line - 1], "## Inkorg");
 
-  // A day on a line outside the inbox: it stays, and a new date replaces the old.
+  // A day on a line in Soon: the line moves to Tidssatt and the cursor to the
+  // line that followed it. Lines dated by hand elsewhere stay where they are.
+  t = makeApp({ "gtd.md": GTD, "journal/journal.md": JOURNAL }, "gtd.md", 6);
+  await schedule({ app: t.app, quickAddApi: answers("2026-12-05") });
+  lines = t.editor.getValue().split("\n");
+  assert.deepStrictEqual(lines.slice(5, 10), [
+    "## Tidssatt",
+    "- [ ] Kontakta Robin `2026-12-05`",
+    "## Soon",
+    "- [ ] Hugin-föredrag `2026-12-03`",
+    "## Later",
+  ]);
+  assert.strictEqual(lines[t.editor.getCursor().line], "- [ ] Hugin-föredrag `2026-12-03`");
+
+  // A new date replaces the old.
   t = makeApp({ "gtd.md": GTD, "journal/journal.md": JOURNAL }, "gtd.md", 7);
   await schedule({ app: t.app, quickAddApi: answers("custom", "fre") });
   lines = t.editor.getValue().split("\n");
-  assert.strictEqual(lines[7], "- [ ] Hugin-föredrag `2026-12-04`");
-  assert.strictEqual(lines.length, GTD.split("\n").length);
+  assert.strictEqual(lines[6], "- [ ] Hugin-föredrag `2026-12-04`");
+  assert.strictEqual(lines.length, GTD.split("\n").length + 1);
+
+  // Into an existing Tidssatt at its place by date; a new date re-sorts.
+  const SCHEDULED = [
+    "## Inkorg",
+    "- [ ] Förslag `2026-12-04` [[summary-2|möte]]",
+    "## Tidssatt",
+    "- [ ] Ett `2026-12-02`",
+    "- [ ] Bok",
+    "\t- [x] Läst `2026-11-30`",
+    "\t- [ ] Recension `2026-12-06`",
+    "- [ ] Tre `2026-12-08`",
+    "",
+    "## Soon",
+    "- [ ] Kontakta Robin",
+    "- [ ] Projekt",
+    "\t- [ ] Steg ett",
+    "\t\t- [ ] Detalj",
+    "## Tillägg",
+    "- [ ] Ring VVS `2026-11-29`",
+  ].join("\n");
+  t = makeApp({ "gtd.md": SCHEDULED, "journal/journal.md": JOURNAL }, "gtd.md", 10);
+  await schedule({ app: t.app, quickAddApi: answers("2026-12-07") });
+  assert.deepStrictEqual(t.editor.getValue().split("\n").slice(2, 12), [
+    "## Tidssatt",
+    "- [ ] Ett `2026-12-02`",
+    "- [ ] Bok",
+    "\t- [x] Läst `2026-11-30`",
+    "\t- [ ] Recension `2026-12-06`",
+    "- [ ] Kontakta Robin `2026-12-07`",
+    "- [ ] Tre `2026-12-08`",
+    "",
+    "## Soon",
+    "- [ ] Projekt",
+  ]);
+  // Re-dating a line in Tidssatt moves it; a ticked date does not count while an open one is left.
+  t = makeApp({ "gtd.md": SCHEDULED, "journal/journal.md": JOURNAL }, "gtd.md", 3);
+  await schedule({ app: t.app, quickAddApi: answers("2026-12-09") });
+  assert.deepStrictEqual(t.editor.getValue().split("\n").slice(2, 9), [
+    "## Tidssatt",
+    "- [ ] Bok",
+    "\t- [x] Läst `2026-11-30`",
+    "\t- [ ] Recension `2026-12-06`",
+    "- [ ] Tre `2026-12-08`",
+    "- [ ] Ett `2026-12-09`",
+    "",
+  ]);
+  // A date deep in a block takes the whole block along, sorted by that date.
+  t = makeApp({ "gtd.md": SCHEDULED, "journal/journal.md": JOURNAL }, "gtd.md", 13);
+  await schedule({ app: t.app, quickAddApi: answers("2026-12-01") });
+  assert.deepStrictEqual(t.editor.getValue().split("\n").slice(2, 7), [
+    "## Tidssatt",
+    "- [ ] Projekt",
+    "\t- [ ] Steg ett",
+    "\t\t- [ ] Detalj `2026-12-01`",
+    "- [ ] Ett `2026-12-02`",
+  ]);
+  // A line in the overlay sections keeps its place: the rules there are hugin-agenda's.
+  t = makeApp({ "gtd.md": SCHEDULED, "journal/journal.md": JOURNAL }, "gtd.md", 15);
+  await schedule({ app: t.app, quickAddApi: answers("2026-12-10") });
+  lines = t.editor.getValue().split("\n");
+  assert.strictEqual(lines[15], "- [ ] Ring VVS `2026-12-10`");
+  assert.strictEqual(lines.length, SCHEDULED.split("\n").length);
+  // The last open date in a block goes to the agenda: the rest of the block
+  // moves to the top of Soon.
+  t = makeApp({ "gtd.md": SCHEDULED, "journal/journal.md": JOURNAL }, "gtd.md", 6);
+  await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  assert.deepStrictEqual(t.editor.getValue().split("\n").slice(2, 10), [
+    "## Tidssatt",
+    "- [ ] Ett `2026-12-02`",
+    "- [ ] Tre `2026-12-08`",
+    "",
+    "## Soon",
+    "- [ ] Bok",
+    "\t- [x] Läst `2026-11-30`",
+    "- [ ] Kontakta Robin",
+  ]);
+  // Alt+O on a dated inbox line: into Tidssatt, not Soon.
+  t = makeApp({ "gtd.md": SCHEDULED, "journal/journal.md": JOURNAL }, "gtd.md", 1);
+  await moveToSoon({ app: t.app });
+  assert.deepStrictEqual(t.editor.getValue().split("\n").slice(0, 6), [
+    "## Inkorg",
+    "## Tidssatt",
+    "- [ ] Ett `2026-12-02`",
+    "- [ ] Förslag `2026-12-04` [[summary-2|möte]]",
+    "- [ ] Bok",
+    "\t- [x] Läst `2026-11-30`",
+  ]);
+  assert.strictEqual(globalThis.lastNotice, "Flyttad till Tidssatt");
+  // From the journal with a date and no parents in gtd.md: into Tidssatt by date.
+  t = makeApp({ "gtd.md": SCHEDULED, "journal/journal.md": JOURNAL }, "journal/journal.md", 9);
+  await schedule({ app: t.app, quickAddApi: answers("2026-12-03") });
+  assert.deepStrictEqual(t.files["gtd.md"].split("\n").slice(3, 6), [
+    "- [ ] Ett `2026-12-02`",
+    "- [ ] Deo `2026-12-03`",
+    "- [ ] Bok",
+  ]);
+  assert.strictEqual(globalThis.lastNotice, "Flyttad till Tidssatt, datum satt: 2026-12-03");
 
   // An unreadable typed date changes nothing.
   t = makeApp({ "gtd.md": GTD, "journal/journal.md": JOURNAL }, "gtd.md", 6);
   await schedule({ app: t.app, quickAddApi: answers("custom", "blä") });
   assert.strictEqual(t.editor.getValue(), GTD);
 
-  // From the journal: put off to a day. The block goes to Soon, dated, without its origin date.
+  // From the journal: put off to a day. The block goes to Tidssatt, dated, without its origin date.
   t = makeApp({ "gtd.md": GTD, "journal/journal.md": JOURNAL }, "journal/journal.md", 7);
   await schedule({ app: t.app, quickAddApi: answers((names) => {
     assert.strictEqual(names[0], "Soon, utan datum");
@@ -261,10 +383,11 @@ const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
   assert.ok(!t.editor.getValue().includes("Hugin 2.0"));
   assert.ok(!t.editor.getValue().includes("Designa"));
   lines = t.files["gtd.md"].split("\n");
-  assert.deepStrictEqual(lines.slice(5, 8), [
-    "## Soon",
+  assert.deepStrictEqual(lines.slice(5, 9), [
+    "## Tidssatt",
     "- [ ] Hugin 2.0 `2026-12-02`",
     "\t- [ ] Designa",
+    "## Soon",
   ]);
 
   // From the journal back to Soon without a date.
@@ -290,11 +413,13 @@ const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
   ].join("\n");
   t = makeApp({ "gtd.md": NESTED, "journal/journal.md": JOURNAL }, "gtd.md", 4);
   await schedule({ app: t.app, quickAddApi: answers("agenda") });
+  // A block with a date left that Alt+S touches settles in Scheduled (English: no Inkorg/Tillägg).
   assert.deepStrictEqual(t.editor.getValue().split("\n"), [
-    "## Soon",
+    "## Scheduled",
     "- [ ] Hugin 2.0",
     "\t- [ ] Testa Claude Work",
     "\t- [ ] Föredrag `2026-12-03`",
+    "## Soon",
     "- [ ] Annat",
   ]);
   journal = t.files["journal/journal.md"].split("\n");
@@ -332,13 +457,15 @@ const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
   await schedule({ app: t.app, quickAddApi: answers("2026-12-02") });
   assert.ok(!t.editor.getValue().includes("Designa"));
   assert.ok(t.editor.getValue().includes("- [ ] Hugin 2.0 (27/11)"));
-  assert.deepStrictEqual(t.files["gtd.md"].split("\n").slice(1, 8), [
+  assert.deepStrictEqual(t.files["gtd.md"].split("\n").slice(0, 9), [
+    "## Scheduled",
     "- [ ] Hugin 2.0",
     "\t- [ ] Testa Claude Work",
     "\t- [ ] Föredrag `2026-12-03`",
     "\t\t- [ ] Skriv utkast `2026-12-01`",
     "\t\t\t- [ ] Disposition",
     "\t- [ ] Designa `2026-12-02`",
+    "## Soon",
     "- [ ] Annat",
   ]);
   assert.ok(globalThis.lastNotice.startsWith("Moved back under Hugin 2.0"), globalThis.lastNotice);

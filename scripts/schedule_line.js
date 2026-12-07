@@ -4,12 +4,13 @@
 //   - the agenda: the block moves into the latest day's "### Agenda" in the
 //     journal, above the first unticked item that is not a routine. From
 //     there it rolls to the next day until it is ticked.
-//   - a day: the line gets that date and stays where it is (a line in the
-//     inbox also moves to the top of Soon). hugin-agenda shows a dated line
-//     from its date until it is ticked.
+//   - a day: the line gets that date, and the top-level block it is in moves
+//     to "## Tidssatt", which is kept sorted by each block's earliest date
+//     (see settle in gtd_lines.js). A line in the inbox leaves its parents
+//     there. hugin-agenda shows a dated line from its date until it is ticked.
 // In the journal the block moves back to gtd.md, with a date or without one,
 // which is how a line is put off: under its parents if gtd.md has them,
-// otherwise to the top of Soon.
+// otherwise to Tidssatt with a date or the top of Soon without.
 //
 // A sub-item takes its parents along as structure. They stay where they are,
 // and the block goes under the same parents in the agenda if they are there
@@ -52,6 +53,20 @@ function replaceLines(editor, start, end, replacement) {
       { line: last, ch: editor.getLine(last).length }
     );
   }
+}
+
+// Make the editor hold `newLines`, rewriting only the lines that changed, so
+// the rest of the buffer and the undo history stay as they are.
+function applyLines(h, editor, oldLines, newLines) {
+  const { start, oldEnd, newEnd } = h.changedRange(oldLines, newLines);
+  if (start === oldEnd && start === newEnd) return;
+  replaceLines(editor, start, oldEnd, newLines.slice(start, newEnd));
+}
+
+// Put the cursor on what was line `old` before a settle, or near it.
+function placeCursor(h, editor, settled, old) {
+  const at = h.followLine(settled.from, old);
+  editor.setCursor({ line: Math.max(0, Math.min(at < 0 ? old : at, editor.lastLine())), ch: 0 });
 }
 
 // The routine lines: the agenda templates in the vault and the rules in gtd.md.
@@ -132,7 +147,9 @@ module.exports = async ({ app, quickAddApi }) => {
     await app.vault.process(gtdFile, (text) => h.addToGtdUnder(text, path, moved) ?? text);
     replaceLines(editor, block.start, block.end, []);
     editor.setCursor({ line: Math.min(block.start, editor.lastLine()), ch: 0 });
-    const where = underParent ? labels.toParent + path[path.length - 1].replace(/^-\s+\[ \]\s+/, "") : labels.toSoon;
+    const where = underParent
+      ? labels.toParent + path[path.length - 1].replace(/^-\s+\[ \]\s+/, "")
+      : choice === "soon" ? labels.toSoon : labels.toScheduled;
     return notify(choice === "soon" ? where : `${where}, ${labels.dated.toLowerCase()}${choice}`);
   }
 
@@ -150,26 +167,34 @@ module.exports = async ({ app, quickAddApi }) => {
       journalFile,
       (text) => h.addToAgendaUnder(text, path, moved, routines) ?? text
     );
-    replaceLines(editor, block.start, block.end, []);
-    editor.setCursor({ line: Math.min(block.start, editor.lastLine()), ch: 0 });
+    // The parents stay; with their last date gone they may move back to Soon.
+    const rest = [...lines.slice(0, block.start), ...lines.slice(block.end)];
+    const settled = h.settle(rest, path.length ? h.ancestorsOf(lines, block.start)[0] : -1);
+    applyLines(h, editor, lines, settled.lines);
+    placeCursor(h, editor, settled, block.start);
     return notify(labels.toAgenda + h.shortLabel(h.parseIso(agendaIso), labels));
   }
 
-  const dated = h.withDate(lines[block.start], choice);
+  let result;
+  let top;
+  let next;
   const soonAt = h.headingIndex(lines, h.SOON_HEADINGS);
   if (h.INBOX_HEADINGS.includes(h.sectionOf(lines, block.start)) && soonAt >= 0) {
+    // Out of the inbox on its own, by way of the top of Soon.
     moved[0] = h.withDate(moved[0], choice);
     const rest = [...lines.slice(0, block.start), ...lines.slice(block.end)];
     const target = h.headingIndex(rest, h.SOON_HEADINGS);
-    const result = [...rest.slice(0, target + 1), ...moved, ...rest.slice(target + 1)];
-    const first = Math.min(block.start, soonAt + 1);
-    const lastExclusive = Math.max(block.end, soonAt + 1);
-    replaceLines(editor, first, lastExclusive, result.slice(first, lastExclusive));
-    const next = soonAt < block.start ? block.end : block.start;
-    editor.setCursor({ line: Math.min(next, editor.lastLine()), ch: 0 });
+    result = [...rest.slice(0, target + 1), ...moved, ...rest.slice(target + 1)];
+    top = target + 1;
+    next = soonAt < block.start ? block.end : block.start;
   } else {
-    editor.setLine(block.start, dated);
-    editor.setCursor({ line: Math.min(block.end, editor.lastLine()), ch: 0 });
+    result = [...lines];
+    result[block.start] = h.withDate(lines[block.start], choice);
+    top = block.start;
+    next = block.end;
   }
+  const settled = h.settle(result, top);
+  applyLines(h, editor, lines, settled.lines);
+  placeCursor(h, editor, settled, next);
   notify(labels.dated + choice);
 };
