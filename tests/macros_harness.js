@@ -475,6 +475,98 @@ const schedule = require(path.join(SCRIPTS, "schedule_line.js"));
   await schedule({ app: t.app, quickAddApi: answers("soon") });
   assert.strictEqual(t.files["gtd.md"].split("\n")[6], "- [ ] Designa");
 
+  // Calendar refresh: what the agenda lacks goes where its time says.
+  const h = require(path.join(SCRIPTS, "gtd_lines.js"));
+  const DAY = [
+    "## <2026-11-29 Sun>",
+    "### Agenda",
+    "- [x] Rakning",
+    "- [x] Veckomöte *{09:00 - 09:30}*",
+    "- [ ] Kleer",
+    "\t- [ ] Attestera",
+    "- [ ] AKA *{12:15 - 13:00}*",
+    "- [ ] Workshop *{13:00 - 16:00}*",
+    "- [ ] Gå till tåg *~{14:20}*",
+    "- [ ] Granska",
+    "\t- [ ] Skriv outline",
+    "- [ ] Flyttat möte *{15:00 - 15:30}*",
+    "\t- [ ] Förbered",
+    "- [ ] Läs",
+    "",
+    "## <2026-11-28 Sat>",
+    "### Agenda",
+    "- [ ] Äldre *{10:00 - 11:00}*",
+  ].join("\n");
+  const ev = (title, start, end, allDay = false) => ({
+    title, start, end, all_day: allDay, line: `- [ ] ${title} *{${start} - ${end}}*`,
+  });
+  const EVENTS = [
+    ev("Veckomöte", "09:00", "09:30"),
+    ev("Tidigt", "08:00", "08:30"),
+    ev("AKA", "12:15", "13:00"),
+    ev("Utvecklingsmöte", "14:00", "15:00"),
+    ev("Flyttat möte", "16:30", "17:00"),
+    ev("Kväll", "19:00", "20:00"),
+    ev("Ledig", "00:00", "23:59", true),
+  ];
+  let r = h.addEvents(DAY, EVENTS, 12 * 60);
+  assert.deepStrictEqual(r.added, ["Utvecklingsmöte", "Kväll"]);
+  assert.deepStrictEqual(r.moved, ["Flyttat möte"]);
+  assert.deepStrictEqual(r.text.split("\n").slice(6, 17), [
+    "- [ ] AKA *{12:15 - 13:00}*",
+    "- [ ] Workshop *{13:00 - 16:00}*",
+    "- [ ] Utvecklingsmöte *{14:00 - 15:00}*",
+    "- [ ] Gå till tåg *~{14:20}*",
+    "- [ ] Flyttat möte *{16:30 - 17:00}*",
+    "\t- [ ] Förbered",
+    "- [ ] Kväll *{19:00 - 20:00}*",
+    "- [ ] Granska",
+    "\t- [ ] Skriv outline",
+    "- [ ] Läs",
+    "",
+  ]);
+  assert.ok(r.text.endsWith("- [ ] Äldre *{10:00 - 11:00}*"));
+  // Without a time of day (a later day's agenda) the early one comes too, first among the times.
+  r = h.addEvents(DAY, [ev("Tidigt", "08:00", "08:30")]);
+  assert.deepStrictEqual(r.text.split("\n").slice(2, 5), [
+    "- [x] Rakning",
+    "- [ ] Tidigt *{08:00 - 08:30}*",
+    "- [x] Veckomöte *{09:00 - 09:30}*",
+  ]);
+  // Run twice, nothing more happens; a ticked line with an old time is left and the event added.
+  r = h.addEvents(h.addEvents(DAY, EVENTS, 0).text, EVENTS, 0);
+  assert.deepStrictEqual([r.added, r.moved], [[], []]);
+  r = h.addEvents(DAY.replace("- [ ] Flyttat möte", "- [x] Flyttat möte"), [ev("Flyttat möte", "16:30", "17:00")], 0);
+  assert.deepStrictEqual(r.added, ["Flyttat möte"]);
+  // A title shared by two events is never taken as moved.
+  r = h.addEvents(DAY, [ev("Flyttat möte", "16:30", "17:00"), ev("Flyttat möte", "18:00", "18:30")], 0);
+  assert.deepStrictEqual(r.added, ["Flyttat möte", "Flyttat möte"]);
+  // An agenda with no times: first in the agenda.
+  r = h.addEvents("## <2026-11-29 Sun>\n### Agenda\n- [ ] Läs", [ev("Möte", "10:00", "11:00")], 0);
+  assert.strictEqual(r.text, "## <2026-11-29 Sun>\n### Agenda\n- [ ] Möte *{10:00 - 11:00}*\n- [ ] Läs");
+  assert.strictEqual(h.addEvents("## <2026-11-29 Sun>\nInget", [], 0), null);
+
+  // The macro asks hugin-agenda for the latest agenda's day and edits the open journal.
+  const childProcess = require("child_process");
+  let called;
+  childProcess.execFile = (cmd, args, opts, cb) => {
+    called = [cmd, ...args];
+    cb(null, { stdout: JSON.stringify([ev("Nytt", "18:00", "18:30")]), stderr: "" });
+  };
+  const refresh = require(path.join(SCRIPTS, "refresh_calendar.js"));
+  t = makeApp({ "gtd.md": GTD, "journal/journal.md": DAY }, "journal/journal.md", 0);
+  await refresh({ app: t.app });
+  assert.deepStrictEqual(called, ["hugin-agenda", "--events", "--date", "2026-11-29"]);
+  assert.ok(t.editor.getValue().includes("- [ ] Flyttat möte *{15:00 - 15:30}*\n\t- [ ] Förbered\n- [ ] Nytt *{18:00 - 18:30}*"), t.editor.getValue());
+  assert.strictEqual(globalThis.lastNotice, "Från kalendern: Nytt");
+  // From another note it goes through the vault; an old agenda is left alone.
+  t = makeApp({ "gtd.md": GTD, "journal/journal.md": DAY }, "gtd.md", 0);
+  await refresh({ app: t.app });
+  assert.ok(t.files["journal/journal.md"].includes("Nytt *{18:00 - 18:30}*"));
+  t = makeApp({ "gtd.md": GTD, "journal/journal.md": DAY.replace("2026-11-29", "2026-11-27") }, "gtd.md", 0);
+  await refresh({ app: t.app });
+  assert.strictEqual(globalThis.lastNotice, "Senaste agendan gäller 2026-11-27");
+
   console.log("macros ok");
 })().catch((error) => {
   console.error(error);

@@ -399,7 +399,7 @@ the absolute path at the top of the script (`const HUGIN = "..."`).
 
 ### Scheduling macros
 
-Three more QuickAdd user scripts work on the list item under the cursor,
+More QuickAdd user scripts work on the list item under the cursor,
 together with everything indented under it:
 
 | Script | What it does |
@@ -407,6 +407,7 @@ together with everything indented under it:
 | `scripts/move_to_soon.js` | Moves the item to the top of `## Soon` in `gtd.md`, or into `## Tidssatt` if it has a date. For taking a suggestion out of the inbox. |
 | `scripts/schedule_line.js` | In `gtd.md`: a menu with the latest agenda and the seven days after it. The agenda moves the item into the journal; a day puts that date on the line and moves its top-level block into `## Tidssatt`. In the journal: the item goes back to `gtd.md`, to Tidssatt with a date or the top of Soon without. |
 | `scripts/show_week.js` | Writes `hugin-agenda --week` to `_hugin/veckan.md` and opens it. |
+| `scripts/refresh_calendar.js` | Brings bookings made during the day into the latest agenda: runs `hugin-agenda --events` for its day and adds the events it lacks that start from now on (any time, for a later day). Each goes before the first top-level line whose time marker starts later, or after the last earlier one. A meeting whose title is on one unticked line with another time gets the new time and moves, sub-items along. The removal rules apply; nothing is taken out. Desktop only. |
 
 A sub-item takes its parents along as structure; they stay where they are.
 Moved into the agenda, it goes under the same parents if the agenda has them
@@ -428,6 +429,9 @@ touches them, and the inbox and the overlay sections are never rearranged.
 The menu filters as you type, so `th` and Enter picks Thursday. "Other date"
 takes `2026-12-24`, `24/12`, `+10d`, `+3w`, `+2m` or the start of a weekday
 name. The date is worked out when the key is pressed.
+
+`hugin-agenda --events [--today | --date D]` prints the day's events as JSON
+(`title`, `start`, `end`, `all_day`, `line`), after the removal rules.
 
 `move_to_soon.js` and `schedule_line.js` use only the Obsidian API and run on
 mobile too. Both load `scripts/gtd_lines.js` from the vault, so put that file

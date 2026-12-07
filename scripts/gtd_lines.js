@@ -52,6 +52,11 @@ const LABELS = {
     toParent: "Flyttad tillbaka under ",
     dated: "Datum satt: ",
     scheduledHeading: "Tidssatt",
+    calendarNone: "Agendan har redan kalenderns bokningar",
+    calendarAdded: "Från kalendern: ",
+    calendarMoved: "Ny tid: ",
+    calendarOld: "Senaste agendan gäller ",
+    calendarNoAgenda: "Hittar ingen ### Agenda i journalens senaste dag.",
   },
   en: {
     days: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
@@ -73,6 +78,11 @@ const LABELS = {
     toParent: "Moved back under ",
     dated: "Date set: ",
     scheduledHeading: "Scheduled",
+    calendarNone: "The agenda already has the calendar's events",
+    calendarAdded: "From the calendar: ",
+    calendarMoved: "New time: ",
+    calendarOld: "The latest agenda is for ",
+    calendarNoAgenda: "Found no ### Agenda in the journal's latest day.",
   },
 };
 
@@ -492,6 +502,92 @@ function settle(lines, at) {
   return { lines: view(), from: order };
 }
 
+// A time in an agenda line, as the agenda writes it: *{09:00 - 09:30}* for a
+// calendar event, *~{14:20}* for a time set by hand or by a template.
+const TIME_MARKER = /\*\s*~?\{\s*(\d{1,2}):(\d{2})(?:\s*-\s*\d{1,2}:\d{2})?\s*\}\s*\*/;
+
+function minutesOf(hhmm) {
+  const [h, m] = hhmm.split(":").map(Number);
+  return h * 60 + m;
+}
+
+// The start of a line's time marker in minutes after midnight, or null.
+function lineStart(line) {
+  const match = line.match(TIME_MARKER);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
+
+// The title of an agenda line: the text before its time marker.
+function lineTitle(line) {
+  const at = line.search(TIME_MARKER);
+  return (at < 0 ? line : line.slice(0, at))
+    .replace(/^[ \t]*-\s+(\[[ xX]\]\s+)?/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Journal text with the calendar events (from `hugin-agenda --events`) that
+// the latest day's agenda lacks, or null when that day has no agenda.
+// `nowMinutes` leaves out the events that start before it; null takes them
+// all. All-day events are left out.
+//   - An event is there when a line in the agenda has its title and start.
+//   - An event whose title is on one unticked line with another time, and on
+//     no other event that day, has been moved: that line, with what is under
+//     it, gets the new time and moves.
+//   - A new or moved event goes before the first top-level line with a time
+//     marker that starts later, or after the last one with a time if none
+//     does, or first in an agenda with no times.
+// Returns { text, added, moved } with the titles.
+function addEvents(journalText, events, nowMinutes = null) {
+  let lines = journalText.split("\n");
+  if (!agendaRange(lines)) return null;
+  const added = [];
+  const moved = [];
+  const titles = events.map((e) => e.title.replace(/\s+/g, " ").trim());
+  const wanted = events
+    .map((e, i) => ({ ...e, title: titles[i], at: minutesOf(e.start) }))
+    .filter((e) => !e.all_day && (nowMinutes === null || e.at >= nowMinutes))
+    .sort((a, b) => a.at - b.at);
+
+  for (const event of wanted) {
+    const range = agendaRange(lines);
+    const same = [];
+    for (let i = range.start; i < range.end; i += 1) {
+      if (LIST_ITEM.test(lines[i]) && lineTitle(lines[i]) === event.title) same.push(i);
+    }
+    if (same.some((i) => lineStart(lines[i]) === event.at)) continue;
+
+    let block = [event.line];
+    const unique = titles.filter((t) => t === event.title).length === 1;
+    const old = same.filter((i) => lineStart(lines[i]) !== null);
+    if (unique && old.length === 1 && /^[ \t]*-\s+\[ \]/.test(lines[old[0]])) {
+      const { start, end } = blockAt(lines, old[0]);
+      block = [event.line, ...dedent(lines.slice(start, end)).slice(1)];
+      lines = [...lines.slice(0, start), ...lines.slice(end)];
+      moved.push(event.title);
+    } else {
+      added.push(event.title);
+    }
+
+    const { start, end } = agendaRange(lines);
+    let insertAt = -1;
+    let lastTimed = -1;
+    for (let i = start; i < end; i += 1) {
+      if (widthOf(lines[i]) !== 0 || !LIST_ITEM.test(lines[i])) continue;
+      const at = lineStart(lines[i]);
+      if (at === null) continue;
+      if (at > event.at) {
+        insertAt = i;
+        break;
+      }
+      lastTimed = i;
+    }
+    if (insertAt < 0) insertAt = lastTimed >= 0 ? blockAt(lines, lastTimed).end : start;
+    lines = [...lines.slice(0, insertAt), ...block, ...lines.slice(insertAt)];
+  }
+  return { text: lines.join("\n"), added, moved };
+}
+
 // The span that differs between two versions of a file's lines:
 // { start, oldEnd, newEnd }, so that old[start, oldEnd) became new[start, newEnd).
 function changedRange(oldLines, newLines) {
@@ -583,6 +679,7 @@ module.exports = {
   settle,
   followLine,
   changedRange,
+  addEvents,
   isDated,
   dedent,
   headingIndex,

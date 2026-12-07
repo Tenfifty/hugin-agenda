@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 from dataclasses import dataclass
@@ -112,6 +113,15 @@ def parse_args(cfg: AgendaConfig) -> argparse.Namespace:
         help=(
             "Print a read-only overview of seven days starting at the target date "
             "(tomorrow, or --today / --date): calendar, dated additions and routines."
+        ),
+    )
+    parser.add_argument(
+        "--events",
+        action="store_true",
+        help=(
+            "Print the target date's calendar events as JSON, as the agenda would "
+            "write them (after the removal rules), and exit. For refreshing an "
+            "agenda that is already written."
         ),
     )
     parser.add_argument(
@@ -642,6 +652,36 @@ def attach_under_routine(lines: list[str], key: str, block: list[str]) -> list[s
     return lines
 
 
+def events_json(
+    cfg: AgendaConfig,
+    args: argparse.Namespace,
+    target_date: date,
+) -> str:
+    """The day's events as the agenda writes them, as JSON: title, start and
+    end (HH:MM), all_day and the agenda line. An event the active removal
+    rules would take out of the agenda is left out."""
+    additions_heading, removals_heading = cfg.resolved_overlay_headings()
+    _, removals, _ = parse_overlays_with_warnings(
+        cfg.gtd_path, additions_heading, removals_heading
+    )
+    active = active_removals(removals, target_date, args.override, args.no_named_sections)
+    out = []
+    for event in fetch_events(cfg, target_date, args.calendar):
+        line = event_line(event)
+        if not apply_removals([line], active):
+            continue
+        out.append(
+            {
+                "title": event.title,
+                "start": event.start.strftime("%H:%M"),
+                "end": event.end.strftime("%H:%M"),
+                "all_day": event.all_day,
+                "line": line,
+            }
+        )
+    return json.dumps(out, ensure_ascii=False) + "\n"
+
+
 def render_week_overview(
     cfg: AgendaConfig,
     args: argparse.Namespace,
@@ -697,6 +737,14 @@ def main() -> int:
     else:
         target_date = today if args.today else today + timedelta(days=1)
     template_name = args.template or cfg.base_template
+
+    if args.events:
+        try:
+            sys.stdout.write(events_json(cfg, args, target_date))
+        except (AgendaError, gws.GwsError, FileNotFoundError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.week:
         try:
